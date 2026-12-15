@@ -153,7 +153,7 @@ export class Gateway {
     const link = new BridgeLink({
       ...config,
       // Its own failure limits per phone: the bridge's address is every phone's.
-      onSocket: (socket, from) => this.admit(socket, `bridge:${from}`),
+      onSocket: (socket, from, role) => this.admit(socket, `bridge:${from}`, role),
       onState: (state) => this.options.onBridge?.(state)
     })
     this.toBridge = { config, link }
@@ -195,11 +195,12 @@ export class Gateway {
       socket.terminate()
       return
     }
-    this.admit(socket, address)
+    this.admit(socket, address, 'phone')
   }
 
-  // A phone's socket, from the port or the bridge; `address` keys its failure limits.
-  private admit(socket: WebSocket, address: string): void {
+  // A phone's or another computer's socket, from the port or the bridge; `address` keys its
+  // failure limits. The role decides what core is told this connection is.
+  private admit(socket: WebSocket, address: string, role: 'phone' | 'peer'): void {
     if (this.blocked(address)) {
       socket.terminate()
       return
@@ -233,13 +234,13 @@ export class Gateway {
       session.core?.close()
     })
     socket.on('error', () => socket.terminate())
-    void this.handshake(session, address).catch(() => {
+    void this.handshake(session, address, role).catch(() => {
       this.failed(address)
       session.close('error')
     })
   }
 
-  private async handshake(session: Session, address: string): Promise<void> {
+  private async handshake(session: Session, address: string, role: 'phone' | 'peer'): Promise<void> {
     const { socket } = session
     // The opening is text; everything after it binary.
     type Message = { bytes: Uint8Array; isBinary: boolean }
@@ -338,11 +339,12 @@ export class Gateway {
     }
     session.deviceId = device.id
     session.access = device.access
-    await this.bridge(session, link, device, early)
+    await this.bridge(session, link, device, early, role)
   }
 
-  // One loopback connection to core per phone connection, declared as that device's.
-  private async bridge(session: Session, link: MobileLink, device: { id: string; access: MobileAccess }, early: Uint8Array[]): Promise<void> {
+  // One loopback connection to core per caller, declared as that device's. A peer is a full
+  // desktop client; core only holds phones to MOBILE_METHODS.
+  private async bridge(session: Session, link: MobileLink, device: { id: string; access: MobileAccess }, early: Uint8Array[], role: 'phone' | 'peer'): Promise<void> {
     const core = new WebSocket(this.options.coreUrl, { maxPayload: 16 * 1024 * 1024 })
     session.core = core
     await new Promise<void>((resolve, reject) => {
@@ -359,7 +361,7 @@ export class Gateway {
           reject(error)
         }
       })
-      core.send(JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'system.hello', params: { protocolVersion: PROTOCOL_VERSION, client: { kind: 'mobile', deviceId: device.id } } }))
+      core.send(JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'system.hello', params: { protocolVersion: PROTOCOL_VERSION, client: { kind: role === 'peer' ? 'peer' : 'mobile', deviceId: device.id } } }))
     })
     this.options.onSeen?.(device.id)
     link.send(JSON.stringify({

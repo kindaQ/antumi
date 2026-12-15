@@ -8,6 +8,9 @@ const SSH_DESTINATION = /^[^-\s][^\s]*$/
 export const BackendLocation = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('local') }),
   z.object({ kind: z.literal('wsl'), distro: z.string().min(1).max(200) }),
+  // Another computer reached through the user's Antumi bridge. `name` identifies the saved
+  // pairing in <home>/peer/peers.json; the app is a client of that computer's core.
+  z.object({ kind: z.literal('peer'), name: z.string().min(1).max(100) }),
   // What ssh takes as the destination: `user@host` or an alias of ~/.ssh/config. The flag is the
   // user accepting a data home on a shared filesystem for this one server (docs/REMOTE.md).
   z.object({
@@ -21,6 +24,7 @@ export type BackendLocation = z.infer<typeof BackendLocation>
 // Two names of the same place: this machine, one distro, or one ssh destination.
 export function sameLocation(a: BackendLocation, b: BackendLocation): boolean {
   if (a.kind === 'local' || b.kind === 'local') return a.kind === b.kind
+  if (a.kind === 'peer' || b.kind === 'peer') return a.kind === 'peer' && b.kind === 'peer' && a.name === b.name
   if (a.kind === 'ssh' || b.kind === 'ssh') return a.kind === 'ssh' && b.kind === 'ssh' && a.host === b.host
   return a.distro === b.distro
 }
@@ -106,12 +110,22 @@ export const SshStartupProgress = z.object({
 })
 export type SshStartupProgress = z.infer<typeof SshStartupProgress>
 
-export type BackendProblem = WslBackendProblem | SshBackendProblem
+// Why a peer computer could not be reached from here.
+export const PeerBackendProblem = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('peer-not-paired'), name: z.string() }),
+  z.object({ kind: z.literal('peer-unreachable'), name: z.string(), detail: z.string() }),
+  z.object({ kind: z.literal('peer-rejected'), name: z.string(), detail: z.string() }),
+  z.object({ kind: z.literal('peer-protocol'), name: z.string(), detail: z.string() })
+])
+export type PeerBackendProblem = z.infer<typeof PeerBackendProblem>
+
+export type BackendProblem = WslBackendProblem | SshBackendProblem | PeerBackendProblem
 
 // Where a backend runs that is not on this machine.
 export const RemoteBackend = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('wsl'), distro: z.string() }),
-  z.object({ kind: z.literal('ssh'), host: z.string() })
+  z.object({ kind: z.literal('ssh'), host: z.string() }),
+  z.object({ kind: z.literal('peer'), name: z.string() })
 ])
 export type RemoteBackend = z.infer<typeof RemoteBackend>
 
@@ -129,14 +143,16 @@ export const BackendLocationState = z.object({
   chosen: BackendLocation,
   // Where the backend this app talks to runs now: the chosen place, or this machine when the one
   // chosen did not start.
-  running: z.enum(['local', 'wsl', 'ssh']),
+  running: z.enum(['local', 'wsl', 'ssh', 'peer']),
   // The distros to choose from; null when wsl.exe would not say.
   distros: z.array(z.object({ name: z.string(), version: z.union([z.literal(1), z.literal(2)]), isDefault: z.boolean() })).nullable(),
-  problem: z.union([WslBackendProblem, SshBackendProblem]).nullable(),
+  problem: z.union([WslBackendProblem, SshBackendProblem, PeerBackendProblem]).nullable(),
   // Servers kept for the location picker, most recent first. Optional only for a main of before it.
   servers: z.array(SavedSshServer).optional(),
   // A server's backend newer than this app, kept for the other computers using it: this app is
   // the one to update. Null otherwise. Optional only for a main of before it.
-  newerBackend: z.string().nullable().optional()
+  newerBackend: z.string().nullable().optional(),
+  // Other computers saved for this app to reach through the bridge. Optional for an older main.
+  peers: z.array(z.object({ name: z.string(), computerName: z.string(), bridge: z.string() })).optional()
 })
 export type BackendLocationState = z.infer<typeof BackendLocationState>

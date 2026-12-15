@@ -15,7 +15,9 @@ export function BackendLocationNotice() {
     <div className="backend-location-notice" role="status">
       <button type="button" className="backend-location-notice-open" onClick={() => setSettingsOpen(true, 'backend-location')}>
         <WarningIcon />
-        <span>{where.kind === 'ssh' ? t('BackendLocation.noticeSsh', { host: state ? serverNameOrHost(state, where.host) : where.host }) : t('BackendLocation.notice', { distro: where.distro })}</span>
+        <span>{where.kind === 'peer' ? t('BackendLocation.noticePeer', { name: where.name })
+          : where.kind === 'ssh' ? t('BackendLocation.noticeSsh', { host: state ? serverNameOrHost(state, where.host) : where.host })
+            : t('BackendLocation.notice', { distro: where.distro })}</span>
         <span className="environment-notice-action">{t('EnvironmentNotice.view')}</span>
       </button>
       <button type="button" className="backend-location-notice-dismiss" aria-label={t('BackendLocation.dismiss')} title={t('BackendLocation.dismiss')} onClick={dismissBackendLocationNotice}>

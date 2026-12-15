@@ -60,6 +60,7 @@ function where(location: BackendLocation): string {
     const state = useBackendLocation.getState().state
     return state ? serverName(state, location.host) ?? location.host : location.host
   }
+  if (location.kind === 'peer') return t('BackendLocation.peer', { name: location.name })
   return location.kind === 'local' ? t('BackendLocation.local') : t('BackendLocation.wsl', { distro: location.distro })
 }
 

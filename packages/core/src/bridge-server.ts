@@ -110,11 +110,11 @@ export class BridgeServer {
       then(ws)
     })
     if (kind === 'computer') return accept((ws) => this.computer(ws, id))
-    if (kind === 'phone') {
-      // Turned away before the socket opens, so a phone trying several addresses moves on at once.
+    if (kind === 'phone' || kind === 'peer') {
+      // Turned away before the socket opens, so a caller trying several addresses moves on at once.
       if (!this.computers.has(id)) return refuse(404)
       if ((this.streams.get(id) ?? 0) >= this.limits.streamsPerComputer) return refuse(429)
-      return accept((ws) => this.phone(ws, id, from))
+      return accept((ws) => this.phone(ws, id, from, kind))
     }
     if (kind === 'accept' && isBridgeStream(stream) && this.waiting.get(stream)?.id === id) {
       return accept((ws) => this.answer(ws, id, stream))
@@ -181,7 +181,7 @@ export class BridgeServer {
     ws.on('error', () => ws.terminate())
   }
 
-  private phone(ws: WebSocket, id: string, from: string): void {
+  private phone(ws: WebSocket, id: string, from: string, role: 'phone' | 'peer'): void {
     const control = this.computers.get(id)
     if (!control) {
       ws.close(4404, 'computer offline')
@@ -210,7 +210,7 @@ export class BridgeServer {
       this.waiting.delete(stream)
     })
     ws.on('error', () => ws.terminate())
-    control.send(JSON.stringify({ type: 'incoming', stream, from } satisfies BridgeControl))
+    control.send(JSON.stringify({ type: 'incoming', stream, from, role } satisfies BridgeControl))
   }
 
   private answer(ws: WebSocket, id: string, stream: string): void {

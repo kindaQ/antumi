@@ -19,7 +19,7 @@ export function BackendLocationMenu({ compact = false }: { compact?: boolean }) 
   const [at, setAt] = useState<MenuPoint | null>(null)
   const [menuWidth, setMenuWidth] = useState<number | null>(null)
   const button = useRef<HTMLButtonElement>(null)
-  if (!state || (!state.wsl && !state.ssh)) return null
+  if (!state || (!state.wsl && !state.ssh && !(state.peers?.length ?? 0))) return null
 
   const choices = backendLocationOptions(state).flatMap((option) => {
     const location = locationOfOption(state, option.value)
@@ -29,7 +29,8 @@ export function BackendLocationMenu({ compact = false }: { compact?: boolean }) 
   if (state.chosen.kind === 'local' && choices.length <= 1) return null
   const label = state.chosen.kind === 'ssh'
     ? serverLabel(state, state.chosen.host)
-    : state.chosen.kind === 'local' ? t('BackendLocation.local') : t('BackendLocation.wsl', { distro: state.chosen.distro })
+    : state.chosen.kind === 'peer' ? t('BackendLocation.peer', { name: state.chosen.name })
+      : state.chosen.kind === 'local' ? t('BackendLocation.local') : t('BackendLocation.wsl', { distro: state.chosen.distro })
   const open = () => {
     const box = button.current?.getBoundingClientRect()
     if (!box) return

@@ -4,7 +4,7 @@ import { BackendLocation, ptyNeedsNewerLibc, type BackendLocationState, type Bac
 import { serverLabel, serverName, serverNameOrHost } from '../backend-location-labels'
 import { readBackendLocation, sameLocation, useBackendLocation, type RemoteLocation } from '../backend-location-state'
 import { askConfirm, askConfirmWithOption } from '../confirm-dialog'
-import { saveBackendServer, setBackendLocation } from '../desktop-bridge'
+import { addPeer, removePeer, saveBackendServer, setBackendLocation } from '../desktop-bridge'
 import { t, tr } from '../i18n'
 import { setPreference, usePreferences } from '../preferences'
 import { ChatPicker, type PickerOption } from './ChatPicker'
@@ -17,6 +17,8 @@ import { SettingsRow, Toggle } from './SettingsControls'
 const LOCAL = 'local'
 const WSL_PREFIX = 'wsl:'
 const SSH = 'ssh'
+const PEER = 'peer'
+const PEER_PREFIX = 'peer:'
 const SAVED_PREFIX = 'saved:'
 const CURRENT_PREFIX = 'current:'
 
@@ -28,17 +30,21 @@ function valueOf(state: BackendLocationState): string {
     const saved = (state.servers ?? []).some((server) => server.host === location.host)
     return saved ? `${SAVED_PREFIX}${location.host}` : `${CURRENT_PREFIX}${location.host}`
   }
+  if (location.kind === 'peer') return `${PEER_PREFIX}${location.name}`
   return location.kind === 'local' ? LOCAL : `${WSL_PREFIX}${location.distro}`
 }
 
 function locationLabel(location: BackendLocation, state?: BackendLocationState): string {
   if (location.kind === 'ssh') return state ? serverLabel(state, location.host) : t('BackendLocation.ssh', { host: location.host })
+  if (location.kind === 'peer') return t('BackendLocation.peer', { name: location.name })
   return location.kind === 'local' ? t('BackendLocation.local') : t('BackendLocation.wsl', { distro: location.distro })
 }
 
 export function backendLocationOptions(state: BackendLocationState, actions?: {
   rename?: (server: SavedSshServer) => void
   remove?: (server: SavedSshServer) => void
+  addPeer?: () => void
+  removePeer?: (name: string) => void
 }): PickerOption[] {
   const distros = state.wsl ? state.distros ?? [] : []
   const chosen = state.chosen.kind === 'wsl' ? state.chosen.distro : null
@@ -81,6 +87,18 @@ export function backendLocationOptions(state: BackendLocationState, actions?: {
     // quick-add row, apart from the places already kept.
     ...(state.ssh || state.chosen.kind === 'ssh'
       ? [{ value: SSH, label: t('BackendLocation.sshOption'), description: t('BackendLocation.sshOptionDescription'), leading: <PlusIcon />, outlined: true }]
+      : []),
+    // Saved computers reached through the bridge, then the quick-add row (in Settings only).
+    ...(state.peers ?? []).map((peer) => ({
+      value: `${PEER_PREFIX}${peer.name}`,
+      label: t('BackendLocation.peer', { name: peer.name }),
+      description: peer.computerName || peer.bridge,
+      ...(actions?.removePeer ? {
+        delete: { label: t('BackendLocation.peerRemove'), onSelect: () => actions.removePeer?.(peer.name) }
+      } : {})
+    })),
+    ...(actions?.addPeer
+      ? [{ value: PEER, label: t('BackendLocation.peerOption'), description: t('BackendLocation.peerOptionDescription'), leading: <PlusIcon />, outlined: true }]
       : [])
   ]
 }
@@ -209,6 +227,10 @@ function wslProblemContent(problem: BackendProblem, distro: string): ProblemCont
 
 // What went wrong where the user chose, as a title, and what to do about it.
 export function problemContent(problem: BackendProblem, where: RemoteLocation, state?: BackendLocationState): ProblemContent | null {
+  if (where.kind === 'peer') {
+    const detail = 'detail' in problem && typeof problem.detail === 'string' ? problem.detail : ''
+    return { title: t('BackendLocation.peerProblem', { name: where.name }), body: <p>{detail || problem.kind}</p>, retry: true }
+  }
   return where.kind === 'ssh'
     ? sshProblemContent(problem, where.host, state ? serverNameOrHost(state, where.host) : where.host)
     : wslProblemContent(problem, where.distro)
@@ -220,7 +242,8 @@ export async function confirmSwitch(location: BackendLocation, state?: BackendLo
   if (!usePreferences.getState().backendSwitchConfirm) return true
   const question = location.kind === 'local'
     ? t('BackendLocation.confirmLocal')
-    : location.kind === 'ssh' ? t('BackendLocation.confirmSsh', { host: state ? serverNameOrHost(state, location.host) : location.host }) : t('BackendLocation.confirmWsl', { distro: location.distro })
+    : location.kind === 'ssh' ? t('BackendLocation.confirmSsh', { host: state ? serverNameOrHost(state, location.host) : location.host })
+      : location.kind === 'peer' ? t('BackendLocation.confirmPeer', { name: location.name }) : t('BackendLocation.confirmWsl', { distro: location.distro })
   const answer = await askConfirmWithOption({
     message: `${question} ${t('BackendLocation.confirmBody')}`,
     confirm: t('BackendLocation.confirmAction'),
@@ -241,6 +264,7 @@ export function BackendLocationSettings(): ReactElement {
 export function locationOfOption(state: BackendLocationState, value: string): BackendLocation | null {
   if (value === LOCAL) return { kind: 'local' }
   if (value.startsWith(WSL_PREFIX)) return { kind: 'wsl', distro: value.slice(WSL_PREFIX.length) }
+  if (value.startsWith(PEER_PREFIX)) return { kind: 'peer', name: value.slice(PEER_PREFIX.length) }
   if (value.startsWith(CURRENT_PREFIX)) {
     const host = value.slice(CURRENT_PREFIX.length)
     return state.chosen.kind === 'ssh' && state.chosen.host === host ? state.chosen : null
@@ -260,6 +284,7 @@ export function sshLocation(typed: string): Extract<BackendLocation, { kind: 'ss
 }
 
 function fellBackText(where: RemoteLocation, state: BackendLocationState): string {
+  if (where.kind === 'peer') return t('BackendLocation.fellBackPeer', { name: where.name })
   return where.kind === 'ssh' ? t('BackendLocation.fellBackSsh', { host: serverNameOrHost(state, where.host) }) : t('BackendLocation.fellBack', { distro: where.distro })
 }
 
@@ -283,7 +308,29 @@ function BackendLocationRows({ state }: { state: BackendLocationState }) {
   const [renameDraft, setRenameDraft] = useState('')
   const [renaming, setRenaming] = useState(false)
   const [renameFailed, setRenameFailed] = useState(false)
+  const [askingPeer, setAskingPeer] = useState(false)
+  const [peerCode, setPeerCode] = useState('')
+  const [peerAdding, setPeerAdding] = useState(false)
+  const [peerFailed, setPeerFailed] = useState(false)
   const switchConfirm = usePreferences((s) => s.backendSwitchConfirm)
+
+  const savePeer = async () => {
+    setPeerAdding(true)
+    setPeerFailed(false)
+    const added = await addPeer(peerCode.trim())
+    setPeerAdding(false)
+    if (!added) {
+      setPeerFailed(true)
+      return
+    }
+    setPeerCode('')
+    setAskingPeer(false)
+    await readBackendLocation()
+  }
+  const forgetPeer = async (name: string) => {
+    if (!await askConfirm({ message: t('BackendLocation.peerConfirmRemove'), confirm: t('BackendLocation.peerRemove'), danger: true })) return
+    if (await removePeer(name)) await readBackendLocation()
+  }
 
   const apply = async (location: BackendLocation) => {
     setSwitching(true)
@@ -313,6 +360,12 @@ function BackendLocationRows({ state }: { state: BackendLocationState }) {
       setSaveFailed(false)
       return
     }
+    if (value === PEER) {
+      setAskingPeer(true)
+      setPeerFailed(false)
+      return
+    }
+    setAskingPeer(false)
     setAskingHost(false)
     if (value.startsWith(CURRENT_PREFIX)) return
     await switchTo(value.startsWith(WSL_PREFIX) ? { kind: 'wsl', distro: value.slice(WSL_PREFIX.length) } : { kind: 'local' })
@@ -440,7 +493,9 @@ function BackendLocationRows({ state }: { state: BackendLocationState }) {
   }
   const options = backendLocationOptions(state, {
     rename: beginRename,
-    remove: (saved) => void removeServer(saved)
+    remove: (saved) => void removeServer(saved),
+    addPeer: () => setAskingPeer(true),
+    removePeer: (name) => void forgetPeer(name)
   })
 
   const chosen = state.chosen.kind === 'local' ? null : state.chosen
@@ -646,6 +701,32 @@ function BackendLocationRows({ state }: { state: BackendLocationState }) {
         <p className="backend-location-block" role="status" data-failed={failed || undefined}>
           {failed ? t('BackendLocation.switchFailed') : t('BackendLocation.restarting')}{failed && <SupportActions error={t('BackendLocation.switchFailed')} />}
         </p>
+      )}
+      {askingPeer && (
+        <form className="backend-location-connect" onSubmit={(event) => { event.preventDefault(); void savePeer() }}>
+          <SettingsRow
+            label={t('BackendLocation.peerCode')}
+            description={t('BackendLocation.peerCodeHint')}
+            control={() => (
+              <textarea
+                className="input backend-location-connect-input"
+                aria-label={t('BackendLocation.peerCode')}
+                spellCheck={false}
+                autoCapitalize="off"
+                autoCorrect="off"
+                rows={3}
+                value={peerCode}
+                disabled={peerAdding}
+                onChange={(event) => setPeerCode(event.target.value)}
+              />
+            )}
+          />
+          <div className="backend-location-connect-actions">
+            <button type="button" className="button ghost" onClick={() => setAskingPeer(false)}>{t('BackendLocation.cancel')}</button>
+            <button type="submit" className="button" disabled={peerAdding || !peerCode.trim()}>{t('BackendLocation.peerAdd')}</button>
+          </div>
+          {peerFailed && <p className="backend-location-connect-error" role="status">{t('BackendLocation.peerInvalid')}</p>}
+        </form>
       )}
       <p className="backend-location-block">{state.chosen.kind === 'ssh' ? t('BackendLocation.notYetSsh') : t('BackendLocation.notYet')}</p>
     </>

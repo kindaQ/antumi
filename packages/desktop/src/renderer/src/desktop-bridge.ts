@@ -136,6 +136,8 @@ declare global {
       putDropped?(path: string): Promise<unknown>
       setBackendLocation?(location: unknown, target?: unknown): Promise<unknown>
       setBackendServerSaved?(request: unknown): Promise<unknown>
+      peerAdd?(code: string, name?: string): Promise<unknown>
+      peerRemove?(name: string): Promise<unknown>
       // Built-in voice input (main/voice); absent from a main older than the renderer.
       voiceInstallState?(customModelDir?: string | null): Promise<unknown>
       voiceInstallStart?(request: unknown, customModelDir?: string | null): Promise<unknown>
@@ -252,6 +254,16 @@ export async function saveBackendServer(request: SaveBackendServer): Promise<Sav
   const found = await window.antumi?.setBackendServerSaved?.(request).catch(() => null)
   const parsed = SavedSshServer.array().safeParse(found)
   return parsed.success ? parsed.data : null
+}
+
+export async function addPeer(code: string, name?: string): Promise<NonNullable<BackendLocationState['peers']> | null> {
+  const found = await window.antumi?.peerAdd?.(code, name).catch(() => null)
+  const parsed = z.array(z.object({ name: z.string(), computerName: z.string(), bridge: z.string() })).safeParse(found)
+  return parsed.success ? parsed.data : null
+}
+
+export async function removePeer(name: string): Promise<boolean> {
+  return (await window.antumi?.peerRemove?.(name).catch(() => false)) === true
 }
 
 export function canPickFolder(): boolean {

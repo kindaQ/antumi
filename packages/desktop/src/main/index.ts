@@ -9,6 +9,8 @@ import { basename, dirname, extname, isAbsolute, join } from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, protocol, safeStorage, screen, session, shell, systemPreferences, Tray, type OpenDialogOptions, type WebContents } from 'electron'
 import { z } from 'zod'
 import { AgentPreviewRef, connectRpc, coreUrl, PLUGIN_PAGE_SCHEME, PluginPageFiles, resolveUiLocale, UiLocale } from '@antumi/protocol'
+import { antumiPaths } from '@antumi/protocol/node'
+import { addPeerFromCode, removePeer } from './peer/peer-store'
 import { AGENT_PREVIEW_SCHEME } from '../shared/agent-preview'
 import { CloseBehavior, CloseConfirmResponse, DEFAULT_CLOSE_BEHAVIOR, supportsSystemTray } from '../shared/close-behavior'
 import { readCloseBehavior, writeCloseBehavior } from './close-behavior-store'
@@ -789,6 +791,22 @@ ipcMain.handle('antumi:backend-server-saved', async (_event, request: unknown) =
   } catch {
     return null
   }
+})
+// Save another computer from the pairing code its Antumi shows. Restarts nothing; the user then
+// picks it in the runtime location selector, which restarts the app.
+ipcMain.handle('antumi:peer-add', async (_event, code: unknown, name: unknown) => {
+  if (typeof code !== 'string' || (name !== undefined && typeof name !== 'string')) return null
+  try {
+    const peer = await addPeerFromCode(antumiPaths().home, code, name)
+    return { name: peer.name, computerName: peer.computerName, bridge: peer.bridge }
+  } catch {
+    return null
+  }
+})
+ipcMain.handle('antumi:peer-remove', async (_event, name: unknown) => {
+  if (typeof name !== 'string') return false
+  await removePeer(antumiPaths().home, name)
+  return true
 })
 // A file or folder dropped on the window, put where the backend runs for core to read there: its
 // path there, or what went wrong as { error }. Refused where core reads this machine's files itself.

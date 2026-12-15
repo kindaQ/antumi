@@ -16,12 +16,16 @@ export const isBridgeStream = (value: unknown): value is string => typeof value 
 export const bridgePaths = {
   computer: (id: string) => `/v1/computer/${id}`,
   phone: (id: string) => `/v1/phone/${id}`,
+  // Another computer asking this computer for a peer link. Same pairing as a phone socket; the
+  // gateway tells the two apart by the role carried in `incoming`.
+  peer: (id: string) => `/v1/peer/${id}`,
   accept: (id: string, stream: string) => `/v1/accept/${id}/${stream}`
 }
 
-// What the bridge tells a computer on its control socket. On `incoming`, a phone waits on `stream`;
-// `from` is its address, for the gateway's failure limits only.
-export type BridgeControl = { type: 'ready'; features?: string[]; outage?: OfflineReceipt[] } | { type: 'incoming'; stream: string; from: string }
+// What the bridge tells a computer on its control socket. On `incoming`, a phone or another
+// computer waits on `stream`; `from` is its address, for the gateway's failure limits only.
+export type BridgeControl = { type: 'ready'; features?: string[]; outage?: OfflineReceipt[] }
+  | { type: 'incoming'; stream: string; from: string; role?: 'phone' | 'peer' }
 export type OfflineReceipt = { round: number; ticket: string }
 export const BRIDGE_OFFLINE = 'computer-offline'
 export const OFFLINE_BATCH_MAX = 16
@@ -65,7 +69,8 @@ export function bridgeControl(text: string): BridgeControl | null {
     return { type: 'ready', features: [BRIDGE_OFFLINE], outage }
   }
   if (message?.type === 'incoming' && isBridgeStream(message.stream) && typeof message.from === 'string' && message.from.length <= 64) {
-    return { type: 'incoming', stream: message.stream, from: message.from }
+    const role = message.role === 'peer' ? 'peer' : message.role === 'phone' ? 'phone' : undefined
+    return { type: 'incoming', stream: message.stream, from: message.from, ...(role ? { role } : {}) }
   }
   return null
 }
@@ -77,4 +82,8 @@ export function bridgeUrl(address: string): string {
 
 export function bridgePhoneUrl(address: string, id: string): string {
   return `${bridgeUrl(address)}${bridgePaths.phone(id)}`
+}
+
+export function bridgePeerUrl(address: string, id: string): string {
+  return `${bridgeUrl(address)}${bridgePaths.peer(id)}`
 }

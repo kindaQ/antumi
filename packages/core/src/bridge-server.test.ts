@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
 import { BridgeLink, type BridgeLinkState } from './bridge-link'
 import { BridgeOffline, type OfflineLetter } from './bridge-offline'
-import { bridgePhoneUrl } from './bridge-protocol'
+import { bridgePeerUrl, bridgePhoneUrl } from './bridge-protocol'
 import { BridgeServer, type BridgeRecord } from './bridge-server'
 import { until } from './fake-connection'
 
@@ -88,6 +88,34 @@ describe('the bridge', () => {
     socket.send('later')
     await until(() => received.length === 3 || undefined)
     expect(received[2]).toBe('text:later')
+  })
+
+  it('carries a peer computer\'s messages and tells the gateway it is a peer', async () => {
+    const { address } = await bridge()
+    const roles: string[] = []
+    const received: string[] = []
+    const states: BridgeLinkState[] = []
+    const link = new BridgeLink({
+      address, id: ID, secret: SECRET,
+      onSocket: (socket, _from, role) => {
+        roles.push(role)
+        socket.on('message', (data, binary) => socket.send(data, { binary }))
+      },
+      onState: (state) => states.push(state)
+    })
+    link.start()
+    stops.push(() => link.stop())
+    await until(() => states.at(-1)?.state === 'connected' || undefined)
+
+    const socket = new WebSocket(bridgePeerUrl(address, ID))
+    socket.on('error', () => {})
+    stops.push(() => socket.close())
+    socket.on('message', (data, binary) => received.push(`${binary ? 'bin' : 'text'}:${data.toString()}`))
+    socket.on('open', () => socket.send('hello from another computer'))
+    await until(() => roles.length === 1 || undefined)
+    expect(roles).toEqual(['peer'])
+    await until(() => received.length === 1 || undefined)
+    expect(received).toEqual(['text:hello from another computer'])
   })
 
   it('turns away another secret for a computer it knows', async () => {

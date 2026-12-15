@@ -465,6 +465,9 @@ export const rpcMethods = {
       // which then may call channelTools.call for that conversation and nothing else. Needs channels.
       client: z.discriminatedUnion('kind', [
         z.object({ kind: z.literal('mobile'), deviceId: z.string().min(1).max(100) }),
+        // Another computer reached through the gateway: a full desktop client, not held to
+        // MOBILE_METHODS. Its link is established by the gateway, which pairs it as a device.
+        z.object({ kind: z.literal('peer'), deviceId: z.string().min(1).max(100) }),
         z.object({ kind: z.literal('channel-tools'), conversationId: z.string().uuid() })
       ]).optional(),
       // What this client reads beyond the protocol version (CLIENT_READS), so core sends it nothing

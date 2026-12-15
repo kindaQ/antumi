@@ -10,6 +10,8 @@ import { backendAccess, type BackendElsewhere, type BackendFiles } from './linux
 import { bundledLinuxBackend, type LinuxArch } from './linux-backend/bundled-archive'
 import type { LinuxBackendArchive } from './linux-backend/linux-backend'
 import { fetchNodeInto } from './linux-backend/managed-node'
+import { readPeers } from './peer/peer-store'
+import { PeerSession } from './peer/session'
 import { nodeSshHost, sshExecutable } from './ssh/ssh-command'
 import { SshSession } from './ssh/ssh-session'
 import { listDistros } from './wsl/wsl-distros'
@@ -121,6 +123,8 @@ export class AppBackend {
             }
           }
         })
+      } else if (chosen.kind === 'peer') {
+        session = new PeerSession({ name: chosen.name, home: antumiPaths().home, version: this.options.version })
       } else {
         return
       }
@@ -241,6 +245,7 @@ export class AppBackend {
       ssh: await this.sshSupported(),
       chosen: this.chosen,
       servers: this.servers,
+      peers: (await readPeers(antumiPaths().home)).map((peer) => ({ name: peer.name, computerName: peer.computerName, bridge: peer.bridge })),
       running: this.session?.where.kind ?? 'local',
       newerBackend: this.newerBackend(),
       distros: listed?.status === 'ok' ? listed.distros.map(({ name, version, isDefault }) => ({ name, version, isDefault })) : wsl ? null : [],
@@ -311,6 +316,7 @@ export class AppBackend {
     const where = this.session?.where
     if (!where) return { kind: 'local' }
     if (where.kind === 'wsl') return { kind: 'wsl', distro: where.distro }
+    if (where.kind === 'peer') return { kind: 'peer', name: where.name }
     const consent = this.chosen.kind === 'ssh' && this.chosen.host === where.host
       ? this.chosen.allowSharedStorage === true
       : this.servers.find((server) => server.host === where.host)?.allowSharedStorage === true

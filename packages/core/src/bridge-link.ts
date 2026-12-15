@@ -13,8 +13,9 @@ export type BridgeLinkOptions = {
   address: string
   id: string
   secret: string
-  // A phone's socket, open and with the bridge's hello sent; `from` is the phone's address.
-  onSocket(socket: WebSocket, from: string): void
+  // A caller's socket, open and with the bridge's hello sent; `from` is its address, `role` tells
+  // the gateway whether this is a phone or another computer.
+  onSocket(socket: WebSocket, from: string, role: 'phone' | 'peer'): void
   onState(state: BridgeLinkState): void
 }
 
@@ -79,7 +80,7 @@ export class BridgeLink {
           ? { state: 'connected', error: null, offline: { session: this.offlineSession, outage: message.outage ?? [] } }
           : { state: 'connected', error: null })
       } else {
-        this.answer(message.stream, message.from)
+        this.answer(message.stream, message.from, message.role ?? 'phone')
       }
     })
     control.on('unexpected-response', (_request, response) => {
@@ -101,13 +102,13 @@ export class BridgeLink {
     })
   }
 
-  private answer(stream: string, from: string): void {
+  private answer(stream: string, from: string, role: 'phone' | 'peer'): void {
     const { address, id, secret } = this.options
     const socket = new WebSocket(`${bridgeUrl(address)}${bridgePaths.accept(id, stream)}`, { handshakeTimeout: 10_000, maxPayload: 66 * 1024 })
     socket.on('error', () => socket.terminate())
     socket.once('open', () => {
       socket.send(JSON.stringify({ secret }))
-      this.options.onSocket(socket, from)
+      this.options.onSocket(socket, from, role)
     })
   }
 }

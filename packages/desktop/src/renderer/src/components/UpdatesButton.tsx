@@ -37,8 +37,9 @@ export function UpdatesButton() {
   const appUpdate = updateOffered(state)
   const count = Number(appUpdate) + pluginUpdates.length + agentUpdates.length
   const details = (section: string) => { setOpen(false); setSettingsOpen(true, section) }
-  const backendLabel = backend?.running === 'ssh' && backend.chosen.kind === 'ssh' ? t('BackendLocation.ssh', { host: backend.chosen.host })
-    : backend?.running === 'wsl' && backend.chosen.kind === 'wsl' ? t('BackendLocation.wsl', { distro: backend.chosen.distro }) : t('BackendLocation.local')
+  const backendLabel = backend?.running === 'peer' && backend.chosen.kind === 'peer' ? t('BackendLocation.peer', { name: backend.chosen.name })
+    : backend?.running === 'ssh' && backend.chosen.kind === 'ssh' ? t('BackendLocation.ssh', { host: backend.chosen.host })
+      : backend?.running === 'wsl' && backend.chosen.kind === 'wsl' ? t('BackendLocation.wsl', { distro: backend.chosen.distro }) : t('BackendLocation.local')
   const updateAgent = async (agent: Parameters<typeof upgradeAgentCli>[0]) => {
     if (pending) return
     setPending(`agent:${agent}`)

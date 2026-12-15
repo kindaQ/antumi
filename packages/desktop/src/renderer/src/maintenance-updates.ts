@@ -12,6 +12,7 @@ let checkingRpc: ReturnType<typeof useCore.getState>['rpc'] = null
 type IgnoredVersions = Preferences['ignoredAgentUpdates'][string]
 
 export function agentUpdateScope(backend: BackendLocationState | null): string {
+  if (backend?.running === 'peer' && backend.chosen.kind === 'peer') return `peer:${backend.chosen.name}`
   if (backend?.running === 'ssh' && backend.chosen.kind === 'ssh') return `ssh:${backend.chosen.host}`
   if (backend?.running === 'wsl' && backend.chosen.kind === 'wsl') return `wsl:${backend.chosen.distro}`
   return 'local'
