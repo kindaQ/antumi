@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { CoreEndpoint } from '@antumi/protocol'
 import { BackendLocation } from '../shared/backend-location'
 import { BackendLink } from './linux-backend/backend-link'
+import { PeerSession } from './peer/session'
 import { findSshBackendPlace, sshCoreEndpoint, sshTarget, type SshBackendOptions, type SshBackendPlace } from './ssh/ssh-backend'
 
 // The backend the app was on before it switched, watched while the window is on another one. The
@@ -49,6 +50,33 @@ export class WatchedSsh implements WatchedBackend {
     this.link?.stop()
     this.link = null
     this.place = null
+  }
+}
+
+// A peer backend left behind is watched over the same bridge link, opened read-only from here: it
+// has its own local RPC endpoint and forwards core's notifications, so a task that finishes or
+// waits on the other computer still reaches this window after switching away.
+export class WatchedPeer implements WatchedBackend {
+  private readonly session: PeerSession
+
+  constructor(options: { name: string; home: string; version: string }) {
+    this.session = new PeerSession(options)
+  }
+
+  private starting: Promise<boolean> | null = null
+
+  private ready(): Promise<boolean> {
+    this.starting ??= this.session.start().then((problem) => problem === null)
+    return this.starting
+  }
+
+  async endpoint(): Promise<CoreEndpoint | null> {
+    if (!(await this.ready())) return null
+    return this.session.endpoint()
+  }
+
+  stop(): void {
+    this.session.stop()
   }
 }
 

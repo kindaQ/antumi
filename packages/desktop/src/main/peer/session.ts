@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
+import type { Socket } from 'node:net'
 import { WebSocket, WebSocketServer } from 'ws'
 import {
   PROTOCOL_VERSION,
@@ -10,6 +11,7 @@ import {
   type RpcNotificationName
 } from '@antumi/protocol'
 import { MobileConnectError } from '@antumi/protocol/mobile'
+import { startSocksEntry, type SocksEntry } from '../linux-backend/socks-entry'
 import type { BackendElsewhere, BackendFiles } from '../linux-backend/backend-elsewhere'
 import type { PeerBackendProblem, RemoteBackend } from '../../shared/backend-location'
 import { connectPeer } from './connection'
@@ -30,15 +32,16 @@ export class PeerSession implements BackendElsewhere {
   private endpointValue: CoreEndpoint | null = null
   private readonly sockets = new Set<WebSocket>()
   private readonly filesValue: BackendFiles
+  private socks: Promise<SocksEntry> | null = null
+  private readonly streams = new Map<string, Socket>()
   private stopped = false
   private config: PeerConfig | null = null
 
+  // The proxy's data frames are for this main process, not the renderer's notification bus.
+  private static readonly internalNotifications = new Set<RpcNotificationName>(['peerProxy.data', 'peerProxy.ended'])
+
   constructor(private readonly options: PeerSessionOptions) {
-    this.filesValue = peerFiles(
-      () => this.client,
-      () => this.welcome?.home?.path ?? null,
-      () => this.welcome?.home?.windows ?? false
-    )
+    this.filesValue = peerFiles(() => this.client)
   }
 
   get where(): RemoteBackend {
@@ -81,6 +84,10 @@ export class PeerSession implements BackendElsewhere {
 
     for (const name of Object.keys(rpcNotificationSchemas) as RpcNotificationName[]) {
       this.client?.on(name, (params) => {
+        if (PeerSession.internalNotifications.has(name)) {
+          this.onProxyNotification(name, params)
+          return
+        }
         const frame = JSON.stringify({ jsonrpc: '2.0', method: name, params })
         for (const socket of this.sockets) if (socket.readyState === WebSocket.OPEN) socket.send(frame)
       })
@@ -131,6 +138,21 @@ export class PeerSession implements BackendElsewhere {
     )
   }
 
+  // Bytes back from a stream the other computer dialled, and its end: hand them to the local
+  // browser socket that opened it. Unknown streams are from before a restart and are ignored.
+  private onProxyNotification(name: RpcNotificationName, params: unknown): void {
+    if (name === 'peerProxy.data') {
+      const { stream, data } = params as { stream: string; data: string }
+      const socket = this.streams.get(stream)
+      if (socket && !socket.destroyed) socket.write(Buffer.from(data, 'base64'))
+    } else if (name === 'peerProxy.ended') {
+      const { stream } = params as { stream: string }
+      const socket = this.streams.get(stream)
+      if (socket && !socket.destroyed) socket.end()
+      this.streams.delete(stream)
+    }
+  }
+
   async endpoint(): Promise<CoreEndpoint | null> {
     return this.stopped ? null : this.endpointValue
   }
@@ -141,7 +163,7 @@ export class PeerSession implements BackendElsewhere {
   }
 
   setBrowserHost(_host: { port: number; token: string } | null): void {
-    // The browser proxy is a later phase; until then pages come from this machine.
+    // The browser host runs here; core on the other computer finds it through its own endpoint file.
   }
 
   toBackendPath(_local: string): null {
@@ -160,8 +182,34 @@ export class PeerSession implements BackendElsewhere {
     return this.filesValue
   }
 
+  // A local SOCKS5 entry for the built-in browser. Each connection gets a stream id, opened on the
+  // other computer; its bytes cross the encrypted link as peerProxy calls and data notifications, so
+  // the bridge sees only ciphertext and `localhost` resolves on that computer, not here.
   socksPort(): Promise<number | null> {
-    return Promise.resolve(null)
+    if (this.stopped) return Promise.resolve(null)
+    this.socks ??= startSocksEntry((host, port, socket) => {
+      const client = this.client
+      if (!client || this.stopped) {
+        socket.destroy()
+        return
+      }
+      const stream = randomBytes(12).toString('base64url')
+      this.streams.set(stream, socket)
+      void client.call('peerProxy.open', { stream, host, port }).catch(() => {
+        this.streams.delete(stream)
+        socket.destroy()
+      })
+      socket.on('data', (chunk) => {
+        if (client && !socket.destroyed) void client.call('peerProxy.data', { stream, data: chunk.toString('base64') }).catch(() => socket.destroy())
+      })
+      const close = () => {
+        if (!this.streams.delete(stream)) return
+        if (client && !this.stopped) void client.call('peerProxy.end', { stream }).catch(() => {})
+      }
+      socket.on('close', close)
+      socket.on('error', close)
+    })
+    return this.socks.then((entry) => entry.port)
   }
 
   coreVersion(): string | null {
@@ -174,6 +222,10 @@ export class PeerSession implements BackendElsewhere {
     this.sockets.clear()
     this.server?.close()
     this.server = null
+    for (const socket of this.streams.values()) socket.destroy()
+    this.streams.clear()
+    void this.socks?.then((entry) => entry.close())
+    this.socks = null
     this.connection?.close()
     this.connection = null
     this.client = null

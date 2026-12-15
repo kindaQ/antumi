@@ -170,7 +170,8 @@ export function createRpcHandlers(
   discussionPresets?: DiscussionPresetService,
   taskCalls?: TaskCallService,
   codingRules?: CodingRuleService,
-  configTransfer?: ConfigTransferService
+  configTransfer?: ConfigTransferService,
+  peerHost?: import('./peer-host').PeerHost
 ): RpcHandlers {
   const savingChannels = new Set<ChannelInput>()
   const profileDeletionDependencies = (id: string) => (related: readonly Conversation[]): AgentProfileDeletionBlocker[] => {
@@ -1683,6 +1684,11 @@ export function createRpcHandlers(
     'danmaku.generate': (params) => danmakuService().generate(params),
     'danmaku.status': (params) => danmakuService().status(params),
     'danmaku.corpus': (params) => danmakuService().corpus(params),
-    'danmaku.clearCorpus': ({ tone }) => danmakuService().clearCorpus(tone)
+    'danmaku.clearCorpus': ({ tone }) => danmakuService().clearCorpus(tone),
+    'peerFile.read': async ({ path, maxBytes }) => peerHost ? peerHost.read(path, maxBytes) : { kind: 'unreachable', detail: 'peer host is not available' },
+    'peerFile.put': async ({ area, name, data, directory }) => peerHost ? peerHost.put(area, name, data, directory) : { kind: 'failed', detail: 'peer host is not available' },
+    'peerProxy.open': ({ stream, host, port }, connection) => { peerHost?.open(connection, stream, host, port); return OK },
+    'peerProxy.data': ({ stream, data }, connection) => { peerHost?.send(connection, stream, data); return OK },
+    'peerProxy.end': ({ stream }, connection) => { peerHost?.end(connection, stream); return OK }
   }
 }

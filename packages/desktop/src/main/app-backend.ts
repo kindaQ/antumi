@@ -16,7 +16,7 @@ import { nodeSshHost, sshExecutable } from './ssh/ssh-command'
 import { SshSession } from './ssh/ssh-session'
 import { listDistros } from './wsl/wsl-distros'
 import { WslSession } from './wsl/wsl-session'
-import { WatchedSsh, type WatchedBackend } from './watched-backends'
+import { WatchedPeer, WatchedSsh, type WatchedBackend } from './watched-backends'
 
 // The backend this app talks to, wherever the user chose to run it: on this machine as ever, in a
 // WSL distro (docs/WSL.md) or on a server over SSH (docs/REMOTE.md), with this machine's as what it
@@ -341,6 +341,9 @@ export class AppBackend {
   // where there is nothing to watch yet, as inside WSL.
   watch(location: BackendLocation): WatchedBackend | null {
     if (location.kind === 'local') return { endpoint: () => readCoreEndpoint(), stop: () => {} }
+    if (location.kind === 'peer') {
+      return new WatchedPeer({ name: location.name, home: antumiPaths().home, version: this.options.version })
+    }
     if (location.kind !== 'ssh') return null
     const real = nodeSshHost(join(antumiPaths().home, 'ssh'))
     const config = this.options.packaged ? undefined : this.options.sshConfig

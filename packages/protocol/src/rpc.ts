@@ -1577,7 +1577,33 @@ export const rpcMethods = {
   'danmaku.status': { params: DanmakuStatusParams, result: DanmakuStatus },
   // The lines kept. Needs danmaku.
   'danmaku.corpus': { params: DanmakuCorpusParams, result: DanmakuCorpusInfo },
-  'danmaku.clearCorpus': { params: z.object({ tone: DanmakuTone.optional() }), result: DanmakuCorpusInfo }
+  'danmaku.clearCorpus': { params: z.object({ tone: DanmakuTone.optional() }), result: DanmakuCorpusInfo },
+  // Another computer reached through the bridge (docs/REMOTE.md). Its files cannot be read as text
+  // or reached by a path here, so these carry bytes and network streams over the encrypted link to
+  // the peer host running beside core there. Not in MOBILE_METHODS, so only a peer/desktop calls them.
+  'peerFile.read': {
+    params: z.object({ path: z.string().min(1).max(32_768), maxBytes: z.number().int().positive().max(64 * 1024 * 1024) }),
+    result: z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('file'), path: z.string(), data: z.string() }),
+      z.object({ kind: z.literal('missing') }),
+      z.object({ kind: z.literal('not-a-file') }),
+      z.object({ kind: z.literal('too-large') }),
+      z.object({ kind: z.literal('unreachable'), detail: z.string() })
+    ])
+  },
+  'peerFile.put': {
+    params: z.object({ area: z.enum(['drops', 'downloads']), name: z.string().min(1).max(255), data: z.string(), directory: z.boolean().optional() }),
+    result: z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('ok'), path: z.string() }),
+      z.object({ kind: z.literal('too-large') }),
+      z.object({ kind: z.literal('failed'), detail: z.string() })
+    ])
+  },
+  // A TCP stream opened from the other computer, for the built-in browser's SOCKS proxy. Data flows
+  // both ways as base64; `stream` is chosen by this side and echoed on the data/end notifications.
+  'peerProxy.open': { params: z.object({ stream: z.string().min(1).max(64), host: z.string().min(1).max(255), port: z.number().int().positive().max(65535) }), result: Ok },
+  'peerProxy.data': { params: z.object({ stream: z.string().min(1).max(64), data: z.string() }), result: Ok },
+  'peerProxy.end': { params: z.object({ stream: z.string().min(1).max(64) }), result: Ok }
 } as const
 
 export const rpcNotifications = {
@@ -1684,7 +1710,10 @@ export const rpcNotifications = {
     instance: SourceId,
     account: z.string().nullable(),
     problem: SourceProblem.nullable()
-  })
+  }),
+  // Bytes from a stream a peer computer opened with peerProxy.open, and its end; sent only to that peer.
+  'peerProxy.data': z.object({ stream: z.string(), data: z.string() }),
+  'peerProxy.ended': z.object({ stream: z.string() })
 } as const
 
 export type RpcMethod = keyof typeof rpcMethods
