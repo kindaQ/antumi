@@ -2,6 +2,10 @@ import type { AgentCommand } from './mentions'
 import { flagOf, numberOf, numberOrNull, recordOrNull, recordsOf, textOf, textOrNull, textsOf } from '../link/json'
 import type { JsonRecord, JsonValue } from '../link/json'
 import { say } from './words'
+import { parseCachedFileReferences, parseFileReferences } from './uploaded-files'
+import { serviceTiersOf } from './service-tier'
+import type { ServiceTier } from './service-tier'
+import type { FileReference } from './uploaded-files'
 
 // Core's chat items (packages/protocol/src/chat.ts) as the phone holds them: one flat shape, each
 // kind filling its own part, read leniently. An item of a kind this app does not know, or one it
@@ -59,6 +63,9 @@ export interface Approval {
   // allowed, allowedForSession, denied or cancelled; null while open.
   resolution: string | null
   runModes: string[]
+  // The tool call it asks about, whose input holds the whole command where the title has only its
+  // first line; null from an older core.
+  toolItemId: string | null
 }
 
 export interface QuestionOption {
@@ -104,6 +111,7 @@ export interface Notice {
 
 export interface UsageLimit {
   status: string
+  rateLimited?: boolean
   resetsAt: number | null
   autoContinue: boolean
   continueAt: number | null
@@ -124,6 +132,8 @@ export interface ChatModel {
   description: string | null
   // The reasoning efforts it takes; none when it takes none.
   efforts: string[]
+  // Codex's speed tiers; null where it lists none.
+  serviceTiers: ServiceTier[] | null
 }
 
 export interface Queued {
@@ -139,6 +149,8 @@ export interface StageState {
   model: string | null
   models: ChatModel[]
   effort: string | null
+  // The speed tier it runs at ('default' is Standard); null where its model lists none or an older core.
+  serviceTier: string | null
   contextUsed: number | null
   contextWindow: number | null
   activity: string | null
@@ -171,13 +183,15 @@ export interface ChatItem {
   usageLimit: UsageLimit | null
   todos: Todo[]
   state: StageState | null
+  // A user message's file references: the files picked on the phone that it carries.
+  references: FileReference[]
 }
 
 
 function blank(id: string, stageId: string, revision: number, at: number, kind: string): ChatItem {
   return {
     id: id, stageId: stageId, revision: revision, at: at, kind: kind, text: '', streaming: false, images: [], delivery: null,
-    tool: null, approval: null, question: null, turn: null, notice: null, usageLimit: null, todos: [], state: null
+    tool: null, approval: null, question: null, turn: null, notice: null, usageLimit: null, todos: [], state: null, references: []
   }
 }
 
@@ -277,7 +291,8 @@ function approvalOf(record: JsonRecord): Approval | null {
     decisions: decisions,
     choices: choices,
     resolution: resolution === null || resolution === undefined ? null : textOf(resolution, 'cancelled'),
-    runModes: textsOf(record['runModes'])
+    runModes: textsOf(record['runModes']),
+    toolItemId: textOrNull(record['toolItemId'])
   }
 }
 
@@ -345,7 +360,7 @@ function modelsOf(value: JsonValue | undefined): ChatModel[] {
   const out: ChatModel[] = []
   for (const model of recordsOf(value)) {
     const id = textOrNull(model['id'])
-    if (id !== null) out.push({ id: id, label: textOf(model['label'], id), description: textOrNull(model['description']), efforts: textsOf(model['efforts']) })
+    if (id !== null) out.push({ id: id, label: textOf(model['label'], id), description: textOrNull(model['description']), efforts: textsOf(model['efforts']), serviceTiers: serviceTiersOf(model['serviceTiers']) })
   }
   return out
 }
@@ -372,6 +387,7 @@ function stateOf(record: JsonRecord): StageState {
     model: textOrNull(record['model']),
     models: modelsOf(record['models']),
     effort: textOrNull(record['effort']),
+    serviceTier: textOrNull(record['serviceTier']),
     contextUsed: context === null ? null : numberOrNull(context['used']),
     contextWindow: context === null ? null : numberOrNull(context['window']),
     activity: textOrNull(record['activity']),
@@ -399,6 +415,7 @@ function cachedStateOf(record: JsonRecord): StageState {
     model: textOrNull(record['model']),
     models: modelsOf(record['models']),
     effort: textOrNull(record['effort']),
+    serviceTier: textOrNull(record['serviceTier']),
     contextUsed: numberOrNull(record['contextUsed']),
     contextWindow: numberOrNull(record['contextWindow']),
     activity: textOrNull(record['activity']),
@@ -424,6 +441,7 @@ export function parseChatItem(value: JsonValue | undefined): ChatItem | null {
     item.text = textOf(record['text'], '')
     item.images = imagesOf(record['images'])
     item.delivery = textOrNull(record['delivery'])
+    item.references = parseFileReferences(record['references'])
   } else if (kind === 'assistant' || kind === 'reasoning') {
     item.text = textOf(record['text'], '')
     item.streaming = flagOf(record['streaming'])
@@ -449,6 +467,7 @@ export function parseChatItem(value: JsonValue | undefined): ChatItem | null {
     item.text = textOf(record['message'], '')
     item.usageLimit = {
       status: status === 'waiting' || status === 'retrying' || status === 'continued' ? status : 'cancelled',
+      rateLimited: flagOf(record['rateLimited']),
       resetsAt: numberOrNull(record['resetsAt']),
       autoContinue: flagOf(record['autoContinue']),
       continueAt: numberOrNull(record['continueAt']),
@@ -484,6 +503,7 @@ export function parseCachedChatItem(value: JsonValue | undefined): ChatItem | nu
     item.text = textOf(record['text'], '')
     item.images = imagesOf(record['images'])
     item.delivery = textOrNull(record['delivery'])
+    item.references = parseCachedFileReferences(record['references'])
   } else if (kind === 'assistant' || kind === 'reasoning') {
     item.text = textOf(record['text'], '')
     item.streaming = flagOf(record['streaming'])
@@ -520,6 +540,7 @@ export function parseCachedChatItem(value: JsonValue | undefined): ChatItem | nu
     item.text = textOf(record['text'], '')
     item.usageLimit = {
       status: status === 'waiting' || status === 'retrying' || status === 'continued' ? status : 'cancelled',
+      rateLimited: flagOf(limit['rateLimited']),
       resetsAt: numberOrNull(limit['resetsAt']),
       autoContinue: flagOf(limit['autoContinue']),
       continueAt: numberOrNull(limit['continueAt']),
@@ -609,6 +630,8 @@ export interface ShownOptions {
   permissionMode: string | null
   model: string | null
   effort: string | null
+  // As the effort: null where the model lists no tiers, else 'default' (Standard) unless chosen.
+  serviceTier: string | null
 }
 
 export interface NextStart {
@@ -616,13 +639,24 @@ export interface NextStart {
   permissionMode: string | null
   model: string | null
   effort: string | null
+  serviceTier: string | null
 }
 
 export function shownOptions(state: StageState, next: NextStart): ShownOptions {
-  if (next.running) return { permissionMode: state.permissionMode, model: state.model, effort: state.effort }
+  if (next.running) return { permissionMode: state.permissionMode, model: state.model, effort: state.effort, serviceTier: state.serviceTier }
   const model = next.model ?? state.model
-  const effort = next.effort ?? (next.model !== null && next.model !== state.model ? null : state.effort)
-  return { permissionMode: next.permissionMode ?? state.permissionMode, model: model, effort: effort }
+  const changed = next.model !== null && next.model !== state.model
+  const effort = next.effort ?? (changed ? null : state.effort)
+  const serviceTier = next.serviceTier ?? (changed ? null : state.serviceTier)
+  return { permissionMode: next.permissionMode ?? state.permissionMode, model: model, effort: effort, serviceTier: serviceTier }
+}
+
+// The call an approval asks about, where this chat holds it.
+export function approvalTool(items: ChatItem[], item: ChatItem): ToolCall | null {
+  const id = item.approval !== null ? item.approval.toolItemId : null
+  if (id === null) return null
+  const found = items.find((each: ChatItem) => each.tool !== null && each.id === id && each.stageId === item.stageId)
+  return found !== undefined ? found.tool : null
 }
 
 // The request the chat waits on, newest first: an approval, or a question that holds the turn.

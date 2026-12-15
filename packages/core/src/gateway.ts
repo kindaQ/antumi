@@ -14,7 +14,8 @@ import {
 } from '@antumi/protocol'
 import { MobileLink, NoiseError, NoiseHandshake, mobileDeviceId, pairingConfirmationCode, type NoiseKeyPair } from '@antumi/protocol/mobile'
 import { BridgeLink, type BridgeLinkState } from './bridge-link'
-import { bridgePhoneUrl } from './bridge-protocol'
+import { BridgeNodes, type BridgeGrant, type BridgeNodeState } from './bridge-nodes'
+import { bridgePhoneUrl, bridgesForPhones } from './bridge-protocol'
 
 // The phone link's listener (docs/MOBILE.md): it owns the port phones reach, runs the Noise
 // handshake and pairing, and carries each paired phone's JSON-RPC to core over a loopback
@@ -31,7 +32,9 @@ const SEND_HIGH_WATER = 4 * 1024 * 1024
 export type GatewayDevice = { id: string; publicKey: string; access: MobileAccess }
 export type GatewayPairing = { id: string; psk: string; expiresAt: number }
 export type PairingAnswer = { deviceId: string; access: MobileAccess } | { rejected: string }
-export type GatewayBridge = { address: string; id: string; secret: string }
+// `key` is the Ed25519 private key that signs the hello (PKCS8 DER, base64); `token` and `code`, an
+// invitation or the bridge's shared code, until the bridge has let this computer in with it.
+export type GatewayBridge = { address: string; id: string; secret: string; key: string; token?: string; code?: string }
 
 export type GatewayOptions = {
   port: number
@@ -43,6 +46,9 @@ export type GatewayOptions = {
   onPairing(pairing: { pairingId: string; publicKey: string; hello: Hello; code: string }): void
   onSeen?(deviceId: string): void
   onBridge?(state: BridgeLinkState): void
+  // The home bridge's latest grant, for core to keep; null when withdrawn.
+  onGrant?(grant: BridgeGrant | null): void
+  onNodes?(nodes: BridgeNodeState[]): void
   // Bound for tests; any interface otherwise.
   host?: string
   now?: () => number
@@ -63,6 +69,8 @@ export function isPrivateAddress(raw: string | undefined): boolean {
   return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80
 }
 
+type CloseReason = Extract<MobileControl, { type: 'closing' }>['reason']
+
 type Session = {
   socket: WebSocket
   link: MobileLink | null
@@ -70,7 +78,10 @@ type Session = {
   access: MobileAccess | null
   core: WebSocket | null
   pending: Set<number | string>
-  close(reason: Extract<MobileControl, { type: 'closing' }>['reason']): void
+  // Why this phone is on its way out; it goes once its last answer has been sent.
+  closing: CloseReason | null
+  close(reason: CloseReason): void
+  closeWhenIdle(reason: CloseReason): void
 }
 
 export class Gateway {
@@ -83,10 +94,16 @@ export class Gateway {
   private timer: NodeJS.Timeout | null = null
   private hosts: string[] = []
   private toBridge: { config: GatewayBridge; link: BridgeLink } | null = null
+  private readonly nodes: BridgeNodes
   private readonly now: () => number
 
   constructor(private readonly options: GatewayOptions) {
     this.now = options.now ?? Date.now
+    this.nodes = new BridgeNodes({
+      onSocket: (socket, from, address) => this.admit(socket, `bridge:${address} ${from}`, 'phone'),
+      onStates: (states) => this.options.onNodes?.(states),
+      now: this.now
+    })
   }
 
   async start(): Promise<number> {
@@ -113,6 +130,7 @@ export class Gateway {
     if (this.timer) clearInterval(this.timer)
     this.toBridge?.link.stop()
     this.toBridge = null
+    this.nodes.stop()
     this.sessions.forEach((session) => session.close('shutdown'))
     await new Promise<void>((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()))
     this.server = null
@@ -124,7 +142,7 @@ export class Gateway {
     for (const session of this.sessions) {
       if (!session.deviceId) continue
       const device = [...this.devices.values()].find((each) => each.id === session.deviceId)
-      if (!device) session.close('revoked')
+      if (!device) session.closeWhenIdle('revoked')
       else if (device.access !== session.access) session.close('replaced')
     }
   }
@@ -144,24 +162,47 @@ export class Gateway {
 
   // Keeps a link open to the bridge, whose phones come in like those on the port.
   setBridge(config: GatewayBridge | null): void {
+    // Nodes exist only beside a home bridge, but do not wait for it to be up.
+    this.nodes.setIdentity(config)
     const current = this.toBridge?.config
-    const same = current && config && current.address === config.address && current.id === config.id && current.secret === config.secret
-    if (same) return
+    const same = current && config && current.address === config.address && current.id === config.id &&
+      current.secret === config.secret && current.key === config.key
+    // A used token or code dropped changes nothing; a new one, or a link the bridge refused for good, starts again.
+    if (same && this.toBridge && !this.toBridge.link.halted && (config.token === undefined || config.token === current.token) &&
+      (config.code === undefined || config.code === current.code)) {
+      this.toBridge.config = config
+      return
+    }
     this.toBridge?.link.stop()
     this.toBridge = null
     if (!config) return
     const link = new BridgeLink({
       ...config,
       // Its own failure limits per phone: the bridge's address is every phone's.
-      onSocket: (socket, from, role) => this.admit(socket, `bridge:${from}`, role),
-      onState: (state) => this.options.onBridge?.(state)
+      onSocket: (socket, from, role) => this.admit(socket, `bridge:${config.address} ${from}`, role),
+      onState: (state) => this.options.onBridge?.(state),
+      onGrant: ({ pass, exp, nodes }) => {
+        // No nodes, or nothing to show them, withdraws it.
+        const grant = nodes.length && pass !== undefined && exp !== undefined ? { pass, exp, nodes } : null
+        this.nodes.setGrant(grant)
+        this.options.onGrant?.(grant)
+      }
     })
     this.toBridge = { config, link }
     link.start()
   }
 
+  // The grant core kept, at start or when it drops it.
+  setGrant(grant: BridgeGrant | null): void {
+    this.nodes.setGrant(grant)
+  }
+
+  setNodesEnabled(enabled: boolean): void {
+    this.nodes.setEnabled(enabled)
+  }
+
   revoke(deviceId: string): void {
-    for (const session of this.sessions) if (session.deviceId === deviceId) session.close('revoked')
+    for (const session of this.sessions) if (session.deviceId === deviceId) session.closeWhenIdle('revoked')
   }
 
   armBridge(...args: Parameters<BridgeLink['arm']>): void {
@@ -206,6 +247,7 @@ export class Gateway {
       return
     }
     let closed = false
+    let forced: NodeJS.Timeout | null = null
     const session: Session = {
       socket,
       link: null,
@@ -213,9 +255,11 @@ export class Gateway {
       access: null,
       core: null,
       pending: new Set(),
+      closing: null,
       close: (reason) => {
         if (closed) return
         closed = true
+        if (forced) clearTimeout(forced)
         if (session.link) {
           try {
             session.link.send(JSON.stringify({ mobile: { type: 'closing', reason } }))
@@ -225,6 +269,13 @@ export class Gateway {
         }
         session.core?.close()
         socket.close()
+      },
+      // A revoked phone gets the answer to the call that revoked it before its link goes.
+      closeWhenIdle: (reason) => {
+        if (closed || session.closing) return
+        session.closing = reason
+        if (session.pending.size === 0) session.close(reason)
+        else forced = setTimeout(() => session.close(reason), 2_000).unref()
       }
     }
     this.sessions.add(session)
@@ -339,12 +390,12 @@ export class Gateway {
     }
     session.deviceId = device.id
     session.access = device.access
-    await this.bridge(session, link, device, early, role)
+    await this.bridge(session, link, device, early, hello.reads, role)
   }
 
   // One loopback connection to core per caller, declared as that device's. A peer is a full
   // desktop client; core only holds phones to MOBILE_METHODS.
-  private async bridge(session: Session, link: MobileLink, device: { id: string; access: MobileAccess }, early: Uint8Array[], role: 'phone' | 'peer'): Promise<void> {
+  private async bridge(session: Session, link: MobileLink, device: { id: string; access: MobileAccess }, early: Uint8Array[], reads: string[] | undefined, role: 'phone' | 'peer'): Promise<void> {
     const core = new WebSocket(this.options.coreUrl, { maxPayload: 16 * 1024 * 1024 })
     session.core = core
     await new Promise<void>((resolve, reject) => {
@@ -361,14 +412,14 @@ export class Gateway {
           reject(error)
         }
       })
-      core.send(JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'system.hello', params: { protocolVersion: PROTOCOL_VERSION, client: { kind: role === 'peer' ? 'peer' : 'mobile', deviceId: device.id } } }))
+      core.send(JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'system.hello', params: { protocolVersion: PROTOCOL_VERSION, reads, client: { kind: role === 'peer' ? 'peer' : 'mobile', deviceId: device.id } } }))
     })
     this.options.onSeen?.(device.id)
     link.send(JSON.stringify({
       mobile: {
         type: 'welcome', deviceId: device.id, access: device.access, computer: this.options.computerName,
         serverVersion: hello.serverVersion, features: hello.features ?? [], ...(hello.home ? { home: hello.home } : {}), hosts: this.hosts,
-        bridges: this.toBridge ? [bridgePhoneUrl(this.toBridge.config.address, this.toBridge.config.id)] : []
+        bridges: this.toBridge ? bridgesForPhones(bridgePhoneUrl(this.toBridge.config.address, this.toBridge.config.id), this.nodes.phoneUrls()) : []
       }
     }))
 
@@ -386,6 +437,8 @@ export class Gateway {
         session.close('error')
         return
       }
+      // The phone has its last answer; now the closing frame may follow.
+      if (session.closing && session.pending.size === 0) session.close(session.closing)
       // A phone that reads slowly holds core back rather than the gateway's memory.
       if (session.socket.bufferedAmount > SEND_HIGH_WATER) {
         core.pause()
@@ -418,6 +471,13 @@ export class Gateway {
         return
       }
       const id = frame.id
+      // A phone on its way out waits for its answers; it starts nothing new.
+      if (session.closing) {
+        if (typeof id === 'number' || typeof id === 'string') {
+          link.send(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32000, message: 'This phone is no longer paired', data: { reason: 'mobile-revoked' } } }))
+        }
+        return
+      }
       if (typeof id === 'number' || typeof id === 'string') {
         if (session.pending.size >= MAX_PENDING_REQUESTS) {
           link.send(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32000, message: 'too many requests at once', data: { reason: 'mobile-busy' } } }))

@@ -80,3 +80,20 @@ it('keeps every section for an agent that only answers on chat platforms, pointi
   expect(markup).toContain('只在聊天平台上回答的智能体没有常驻会话。')
   expect(markup).toContain('去「在哪里使用」')
 })
+
+it('says an agent cannot take library skills rather than offer a picker that does nothing, and marks a picked skill that is gone', () => {
+  const repo = { id: 'tools', url: 'https://example.com/tools', commit: 'a'.repeat(40), previousCommit: null, installedAt: 1, updatedAt: 1, plugin: null, skills: [{ name: 'kept', description: '', dir: 'kept', problem: null }] }
+  const gemini = AgentProfile.parse({ ...profile, agent: 'gemini', skills: [{ repo: 'tools', skill: 'kept' }] })
+  useCore.setState({ agentProfiles: { [gemini.id]: gemini }, skillRepos: [repo] })
+  openAgentProfile(gemini.id)
+  const unsupported = page()
+  expect(unsupported).toContain('Gemini CLI 暂不支持技能库里的技能')
+  expect(unsupported).not.toContain('沿用所选外部智能体的设置</label><div class="grouped-checklist"')
+
+  const claude = AgentProfile.parse({ ...profile, skills: [{ repo: 'tools', skill: 'kept' }, { repo: 'tools', skill: 'gone' }] })
+  useCore.setState({ agentProfiles: { [claude.id]: claude } })
+  openAgentProfile(claude.id)
+  const markup = page()
+  expect(markup).toContain('tools/gone（已不可用）')
+  expect(markup).not.toContain('kept（已不可用）')
+})

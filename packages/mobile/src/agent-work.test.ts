@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { AgentWork } from '@antumi/protocol'
 import { Conversation } from '@antumi/protocol'
-import { handedOutKey, handedOutTarget, workEmpty, workGroups, workHandedOutText, workHandedOutWaits, workRunText, workRunWaits } from './agent-work'
+import { handedOutKey, handedOutTarget, workEmpty, workGroups, workHandedOutText, workHandedOutWaits, workRunText, workRunWaits, workSections } from './agent-work'
 import { strings } from './i18n'
 
 const id = (n: number) => `00000000-0000-4000-8000-00000000000${n}`
@@ -20,6 +20,18 @@ describe('an agent\'s work on the phone', () => {
     expect([groups.calls.length, groups.runs.length, groups.threads.length]).toEqual([1, 1, 0])
     expect(workEmpty(work)).toBe(false)
     expect(workEmpty(AgentWork.parse({ tasks: [], calls: [], runs: [] }))).toBe(true)
+  })
+
+  it('pulls what waits on the user, then what runs, up to the top of its page', () => {
+    const work = AgentWork.parse({
+      tasks: [task(1, 'running'), task(2, 'done'), task(3, 'review'), task(4, 'pending')],
+      calls: [{ id: id(5), parentId: id(6), parentTitle: '主会话', conversationId: id(9), instruction: '查一下', state: 'completed', updatedAt: 1 }],
+      runs: [{ id: id(7), routineId: id(8), title: '晨报', status: 'started', outcome: 'awaiting', conversationId: null, at: 1 }]
+    })
+    const sections = workSections(work)
+    expect(sections.onHands.map((entry) => `${entry.kind}:${entry.active}`)).toEqual(['task:waiting', 'run:waiting', 'task:running'])
+    expect(sections.tasks.map((entry) => entry.kind === 'task' && entry.item.id)).toEqual(['t4'])
+    expect([sections.calls.length, sections.runs.length, sections.done.length]).toEqual([1, 0, 1])
   })
 
   it.each([

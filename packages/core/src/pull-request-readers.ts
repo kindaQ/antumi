@@ -1,4 +1,4 @@
-import { PULL_REQUEST_GITLAB, type PullRequestEligibility, type PullRequestHostKind, type PullRequestLink } from '@antumi/protocol'
+import { PULL_REQUEST_GITLAB, PULL_REQUEST_CNB, PULL_REQUEST_HOSTS, type PullRequestEligibility, type PullRequestHostKind, type PullRequestLink } from '@antumi/protocol'
 import { Rejection } from './rejection'
 
 // What of the pull requests a client is sent, by the hosts it said it reads (system.hello `reads`).
@@ -7,11 +7,11 @@ import { Rejection } from './rejection'
 export type Reader = { reads?: ReadonlySet<string> }
 
 export function readsHost(reader: Reader, host: PullRequestHostKind): boolean {
-  return host === 'github' || (host === 'gitlab' && reader.reads?.has(PULL_REQUEST_GITLAB) === true)
+  return host === 'github' || reader.reads?.has(host === 'gitlab' ? PULL_REQUEST_GITLAB : PULL_REQUEST_CNB) === true
 }
 
 export function hostsRead(reader: Reader): PullRequestHostKind[] {
-  return readsHost(reader, 'gitlab') ? ['github', 'gitlab'] : ['github']
+  return PULL_REQUEST_HOSTS.filter((host) => readsHost(reader, host))
 }
 
 export function linksFor(reader: Reader, links: readonly PullRequestLink[]): PullRequestLink[] {

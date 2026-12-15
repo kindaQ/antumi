@@ -37,13 +37,55 @@ function opened(extra: Partial<ChatStageOptions> = {}) {
 const planOptions = [{ kind: 'allow_always', name: 'Always Allow', optionId: 'allow_always' }, { kind: 'allow_once', name: 'Allow', optionId: 'allow' }, { kind: 'reject_once', name: 'Reject', optionId: 'reject' }, { kind: 'reject_once', name: 'Exit plan mode', optionId: 'reject_and_exit_plan' }]
 
 describe('CodeBuddy Code ACP', () => {
-  it('opens its session past the switch it lists as a boolean option, with its five modes and the configured model', () => {
+  it('opens its session past the switch it lists as a boolean option, with its seven modes and the configured model', () => {
     const driver = opened()
     expect(driver.ready()).toBe(true)
-    expect(items(driver, 'state').at(-1)).toMatchObject({ permissionMode: 'ask', permissionModes: ['ask', 'acceptEdits', 'plan', 'auto', 'bypass'], model: 'custom-local:smoke' })
+    expect(items(driver, 'state').at(-1)).toMatchObject({ permissionMode: 'ask', permissionModes: ['ask', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypass', 'fullAccess'], model: 'custom-local:smoke' })
     expect(driver.setOption('permissionMode', 'auto')).toMatchObject([{ method: 'session/set_config_option', params: { sessionId: 'provider-session', configId: 'mode', value: 'auto' } }])
     expect(opened({ allowBypass: true }).setOption('permissionMode', 'bypass')).toMatchObject([{ params: { value: 'bypassPermissions' } }])
     expect(() => driver.setOption('permissionMode', 'readOnly')).toThrow()
+  })
+
+  it.each(['dontAsk', 'fullAccess'])('starts in the selected native mode %s and remembers the acknowledged mode', (permissionMode) => {
+    const driver = opened({ preferred: { permissionMode } })
+    const [change] = due(driver)
+    expect(change).toMatchObject({ method: 'session/set_config_option', params: { configId: 'mode', value: permissionMode } })
+    receive(driver, { id: change?.id, result: {} })
+    expect(driver.ready()).toBe(true)
+    expect(items(driver, 'state').at(-1)?.permissionMode).toBe(permissionMode)
+  })
+
+  it('only offers Full Access where the stage has no access restrictions', () => {
+    const driver = opened({ references: ['/reference'] })
+    expect(items(driver, 'state').at(-1)?.permissionModes).not.toContain('fullAccess')
+    expect(() => driver.setOption('permissionMode', 'fullAccess')).toThrow('无法使用 Full Access')
+    expect(driver.setOption('permissionMode', 'dontAsk')).toMatchObject([{ params: { value: 'dontAsk' } }])
+  })
+
+  it('reports Full Access after the ACP server acknowledges an explicit switch', () => {
+    const driver = opened()
+    const [change] = driver.setOption('permissionMode', 'fullAccess').map((frame) => Frame.parse(frame))
+    expect(change?.params).toMatchObject({ configId: 'mode', value: 'fullAccess' })
+    send(driver, change)
+    receive(driver, { id: change?.id, result: {} })
+    expect(items(driver, 'state').at(-1)?.permissionMode).toBe('fullAccess')
+  })
+
+  it('does not adopt Full Access from an ACP session without an explicit selection', () => {
+    const result = z.looseObject({ configOptions: z.array(z.looseObject({ id: z.string() })) }).parse(openedResult)
+    const driver = new AcpDriver(codebuddyDialect, 'stage', options)
+    due(driver)
+    receive(driver, { id: 'codebuddy-init', result: init })
+    due(driver)
+    receive(driver, { id: 'codebuddy-session', result: {
+      ...result, configOptions: result.configOptions.map((entry) => entry.id === 'mode' ? { ...entry, currentValue: 'fullAccess' } : entry)
+    } })
+    expect(items(driver, 'state').at(-1)?.permissionMode).toBeNull()
+    const [change] = due(driver)
+    expect(change).toMatchObject({ params: { configId: 'mode', value: 'default' } })
+    receive(driver, { id: change?.id, result: {} })
+    expect(driver.ready()).toBe(true)
+    expect(items(driver, 'state').at(-1)?.permissionMode).toBe('ask')
   })
 
   it('replays a recorded session: a reply, an approved command and an approved Antumi MCP call', () => {
@@ -177,5 +219,48 @@ describe('CodeBuddy Code ACP', () => {
     send(driver, failed)
     receive(driver, { id: Frame.parse(failed).id, error: { code: -32010, message: 'File backup metadata is unavailable' } })
     expect(driver.rewound(failed)).toBe('File backup metadata is unavailable')
+  })
+
+  it('reads per-model _meta.effortOptions for non-default models while keeping live thought_level for the active model', () => {
+    const driver = new AcpDriver(codebuddyDialect, 'stage', options)
+    due(driver)
+    receive(driver, { id: 'codebuddy-init', result: init })
+    due(driver)
+    receive(driver, {
+      id: 'codebuddy-session',
+      result: {
+        sessionId: 'provider-session',
+        models: {
+          currentModelId: 'default-model',
+          availableModels: [
+            { modelId: 'default-model', name: 'Default', _meta: { effortOptions: [{ value: 'high', name: 'High' }] } },
+            { modelId: 'reasoning-model', name: 'Reasoning', _meta: { effortOptions: [{ value: 'low', name: 'Low' }, { value: 'xhigh', name: 'X-High' }] } },
+            { modelId: 'plain-model', name: 'Plain', _meta: { effortOptions: 'not-an-array' } },
+            { modelId: 'no-meta-model', name: 'No Meta' }
+          ]
+        },
+        configOptions: [
+          {
+            type: 'select', id: 'model', name: 'Model', category: 'model', currentValue: 'default-model',
+            options: [
+              { value: 'default-model', name: 'Default' },
+              { value: 'reasoning-model', name: 'Reasoning' },
+              { value: 'plain-model', name: 'Plain' },
+              { value: 'no-meta-model', name: 'No Meta' }
+            ]
+          },
+          {
+            type: 'select', id: 'thought_level', name: 'Deep Thinking', category: 'thought_level', currentValue: 'enabled',
+            options: [{ value: 'high', name: 'High' }, { value: 'enabled', name: 'On (default)' }]
+          }
+        ]
+      }
+    })
+    expect(items(driver, 'state').at(-1)?.models.map((model) => [model.id, model.efforts])).toEqual([
+      ['default-model', ['high', 'enabled']],
+      ['reasoning-model', ['low', 'xhigh']],
+      ['plain-model', []],
+      ['no-meta-model', []]
+    ])
   })
 })

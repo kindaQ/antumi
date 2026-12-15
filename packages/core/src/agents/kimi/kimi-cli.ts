@@ -1,3 +1,6 @@
+import path from 'node:path'
+import { copyHistorySettings, prepareIsolatedHistoryHome, shareHistoryDirectory } from '../isolated-history'
+import { kimiHome } from './kimi-transcripts'
 import { refreshActiveAgentProxy, buildActiveAgentChildEnv } from '../../agent-proxy'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -45,9 +48,19 @@ export async function requireKimi(): Promise<string> {
   return command
 }
 
+export async function prepareKimiHistory(sessionsRoot: string): Promise<Record<string, string>> {
+  const home = await prepareIsolatedHistoryHome(sessionsRoot, 'kimi')
+  const source = kimiHome()
+  await copyHistorySettings(source, home, ['config.toml', 'mcp.json', 'AGENTS.md'])
+  // Share the directory so atomic OAuth refreshes stay visible on both sides.
+  await shareHistoryDirectory(path.join(source, 'credentials'), path.join(home, 'credentials'))
+  return { KIMI_CODE_HOME: home }
+}
+
 // Session creation lists configured models without sending anything to the model or signing in.
-export async function kimiCatalog(cwd: string): Promise<ChatCatalog | null> {
-  return probeChatCatalog(new AcpDriver(kimiDialect, 'catalog', { cwd, extraDirs: [], resume: null }), { command: await requireKimi(), args: ['acp'] }, cwd, undefined, 'kimi')
+export async function kimiCatalog(cwd: string, _account?: unknown, isolatedHistory = false): Promise<ChatCatalog | null> {
+  const env = isolatedHistory ? await prepareKimiHistory(cwd) : undefined
+  return probeChatCatalog(new AcpDriver(kimiDialect, 'catalog', { cwd, extraDirs: [], resume: null }), { command: await requireKimi(), args: ['acp'], env }, cwd, undefined, 'kimi')
 }
 
 export function kimiInstallation(platform: NodeJS.Platform): AgentCliInstallation {

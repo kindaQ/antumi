@@ -11,18 +11,8 @@
       "buildFunction": "ChatBuilder"
     },
     {
-      "name": "settings",
-      "pageSourceFile": "src/main/ets/pages/Settings.ets",
-      "buildFunction": "SettingsBuilder"
-    },
-    {
-      "name": "computers",
-      "pageSourceFile": "src/main/ets/pages/Computers.ets",
-      "buildFunction": "ComputersBuilder"
-    },
-    {
       "name": "new",
-      "pageSourceFile": "src/main/ets/pages/NewConversation.ets",
+      "pageSourceFile": "src/main/ets/pages/New.ets",
       "buildFunction": "NewConversationBuilder"
     },
     {
@@ -31,19 +21,29 @@
       "buildFunction": "HandoffBuilder"
     },
     {
-      "name": "tasks",
-      "pageSourceFile": "src/main/ets/pages/Tasks.ets",
-      "buildFunction": "TasksBuilder"
-    },
-    {
       "name": "task",
       "pageSourceFile": "src/main/ets/pages/TaskDetail.ets",
       "buildFunction": "TaskBuilder"
     },
     {
       "name": "newTask",
-      "pageSourceFile": "src/main/ets/pages/NewTask.ets",
+      "pageSourceFile": "src/main/ets/pages/New.ets",
       "buildFunction": "NewTaskBuilder"
+    },
+    {
+      "name": "agent",
+      "pageSourceFile": "src/main/ets/pages/Agent.ets",
+      "buildFunction": "AgentBuilder"
+    },
+    {
+      "name": "routine",
+      "pageSourceFile": "src/main/ets/pages/Routine.ets",
+      "buildFunction": "RoutineBuilder"
+    },
+    {
+      "name": "delegations",
+      "pageSourceFile": "src/main/ets/pages/Delegations.ets",
+      "buildFunction": "DelegationsBuilder"
     }
   ]
 }

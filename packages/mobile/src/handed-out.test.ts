@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { AgentCall, AgentProfile, CallerQuestion, Conversation, TaskCall, type ChatItem } from '@antumi/protocol'
-import { askedIn, homeOf, listedAgents, openCallerQuestions, waitersOf } from './handed-out'
+import { askedIn, homeOf, listedAgents, nextReviewId, openCallerQuestions, waitersOf } from './handed-out'
 
 const CALLER = '11111111-1111-4111-8111-111111111111'
 const MEMBER_CHAT = '22222222-2222-4222-8222-222222222222'
@@ -115,5 +115,16 @@ describe('openCallerQuestions', () => {
     expect(openCallerQuestions([member({ state: 'awaiting', questions: [question({ answer: '用 zod', answeredBy: 'user', attempt: 0 })] })], [])).toEqual([])
     expect(openCallerQuestions([member({ state: 'completed', questions: [question({ attempt: 0 })] })], [])).toEqual([])
     expect(openCallerQuestions([member()], [task()])).toEqual([])
+  })
+})
+
+describe('nextReviewId', () => {
+  it('moves from the shown review to the next, wrapping, and starts at the oldest', () => {
+    expect(nextReviewId(['a', 'b', 'c'], null)).toBe('a')
+    expect(nextReviewId(['a', 'b', 'c'], 'a')).toBe('b')
+    expect(nextReviewId(['a', 'b', 'c'], 'c')).toBe('a')
+    expect(nextReviewId(['a'], 'a')).toBe('a')
+    expect(nextReviewId(['a', 'b'], 'gone')).toBe('a')
+    expect(nextReviewId([], null)).toBeNull()
   })
 })

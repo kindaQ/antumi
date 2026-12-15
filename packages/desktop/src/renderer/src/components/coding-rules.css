@@ -1,12 +1,20 @@
 /* Unified cross-agent coding rules: settings, header chips, in-chat stage rows, and inspector.
    All colour, radius, and typography tokens come from styles.css :root (DESIGN.md). */
 
+.coding-rules-settings > * + :is(.settings-empty-state, .coding-rules-budget, .settings-subsection) {
+  margin-top: var(--settings-section-gap);
+}
+
+.coding-rules-list {
+  display: grid;
+  gap: 8px;
+}
+
 .coding-rules-budget {
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 12px 16px;
-  margin-bottom: 16px;
   border: 1px solid var(--border-2);
   border-radius: var(--radius);
   background: var(--fill);

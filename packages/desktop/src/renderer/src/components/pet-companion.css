@@ -637,7 +637,8 @@
 }
 
 .pet-permission-agent .agent-mark,
-.pet-permission-agent svg {
+.pet-permission-agent svg,
+.pet-permission-agent .agent-avatar {
   width: 12px;
   height: 12px;
 }

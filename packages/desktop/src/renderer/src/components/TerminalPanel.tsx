@@ -4,6 +4,7 @@ import type { Terminal } from '@antumi/protocol'
 import { addQuote } from '../chat-quotes'
 import { closeTerminal, openTerminal, selectTerminal, setTerminalMaximized, toggleTerminalPanel, useCore, useTerminalCommandsSupported, type CoreState } from '../core-store'
 import { hideThisPanel, quoteFromPanel, thisPanelKind } from '../panel-window-page'
+import { ProfileAvatar } from './AgentAvatar'
 import { AgentIcon, CloseIcon, MaximizeIcon, PlusIcon, QuoteIcon, RestoreIcon } from './icons'
 import { PanelWindowButton } from './PanelWindowButton'
 import { SessionTerminal } from './SessionTerminal'
@@ -65,12 +66,12 @@ function QuoteSelection({ terminal, dismiss }: { terminal: Terminal; dismiss: ()
 }
 
 // Finite commands show how they ended; agent terminals also show whose they are.
-function TabLabel({ terminal, agent }: { terminal: Terminal; agent: ReturnType<typeof useCore.getState>['conversations'][string]['agent'] | null }) {
+function TabLabel({ terminal, agent, profile }: { terminal: Terminal; agent: ReturnType<typeof useCore.getState>['conversations'][string]['agent'] | null; profile: ReturnType<typeof useCore.getState>['conversations'][string]['profile'] }) {
   if (!terminal.command) return <>{terminal.title}</>
   const failed = terminal.exited && terminal.exitCode !== 0
   return (
     <>
-      {terminal.conversationId && <span className="terminal-tab-agent" aria-hidden="true"><AgentIcon agent={agent} /></span>}
+      {terminal.conversationId && <span className="terminal-tab-agent" aria-hidden="true">{profile ? <ProfileAvatar profile={profile} /> : <AgentIcon agent={agent} />}</span>}
       {/* Before the command, which a narrow tab cuts short. */}
       {terminal.exited && <span className="terminal-tab-exit" data-failed={failed || undefined}>{failed ? terminal.exitCode ?? t('SquadWorkPanel.ended') : '✓'}</span>}
       {terminal.title}
@@ -88,6 +89,7 @@ function tabTitle(terminal: Terminal, owner: string | null): string {
 const TerminalTab = memo(function TerminalTab({ terminal, active }: { terminal: Terminal; active: boolean }) {
   const ownerTitle = useCore((s) => (terminal.conversationId ? s.conversations[terminal.conversationId]?.title ?? null : null))
   const ownerAgent = useCore((s) => (terminal.conversationId ? s.conversations[terminal.conversationId]?.agent ?? null : null))
+  const ownerProfile = useCore((s) => (terminal.conversationId ? s.conversations[terminal.conversationId]?.profile ?? null : null))
   return (
     <div className="terminal-tab" data-active={active || undefined} data-agent={terminal.conversationId ? true : undefined}>
       <button
@@ -97,7 +99,7 @@ const TerminalTab = memo(function TerminalTab({ terminal, active }: { terminal: 
         title={tabTitle(terminal, ownerTitle)}
         onClick={() => selectTerminal(terminal.id)}
       >
-        <TabLabel terminal={terminal} agent={ownerAgent} />
+        <TabLabel terminal={terminal} agent={ownerAgent} profile={ownerProfile} />
       </button>
       <button type="button" className="terminal-tab-close" aria-label={t('TerminalPanel.closeTerminal', { value1: terminal.title })} title={t('TerminalPanel.closeEndThisTerminal')} onClick={() => closeTerminal(terminal.id)}>
         ×

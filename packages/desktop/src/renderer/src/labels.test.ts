@@ -89,6 +89,17 @@ it('translates group chat config rejection reasons in Chinese and English', () =
   setLocale('zh-CN')
 })
 
+it('says in the user\'s language that a switch waits for the previous gateway', () => {
+  setLocale('zh-CN')
+  expect(reasonText('provider-route-busy', '上一个网关还在跑')).toBe('上一个服务商的网关还没退出，请稍后再试')
+  setLocale('en')
+  // core's own words are Chinese, so an English interface must not fall back to them.
+  const english = reasonText('provider-route-busy', '上一个服务商的网关还没退出，请稍后再试')
+  expect(english).toBe('The previous provider’s gateway is still shutting down. Try again in a moment.')
+  expect(english).not.toMatch(/[一-龥]/u)
+  setLocale('zh-CN')
+})
+
 it('uses consistent English and Chinese labels for Agents group chat configs tab and page title', async () => {
   const { t } = await import('./i18n')
   setLocale('en')

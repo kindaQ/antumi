@@ -40,6 +40,7 @@ export const antigravity: AgentDescriptor = {
   },
   backendNames: { 'agy-cli': 'agy 原生 ACP', 'managed-acp': '独立 ACP Server' },
   legacyBackend: 'managed-acp',
+  partialStageCatalog: true,
   providerBackend: 'agy-cli',
   // agy ACP authenticated with gemini-api-key offers default, accept-edits, plan, plus process bypass (no auto).
   providerModes: ['ask', 'acceptEdits', 'plan', 'bypass'],

@@ -1,7 +1,7 @@
 import { getLocale, t, tr } from '../i18n'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject, type HTMLAttributes } from 'react'
 import type { EditorView } from '@codemirror/view'
-import { forChannels, canDelegate, takesWork } from '@antumi/protocol'
+import { agentDescriptor, forChannels, canDelegate, takesWork } from '@antumi/protocol'
 import type { AgentKind, AgentProfile, DelegationTarget, SquadCallTarget, ProjectFileMatch, RpcParams } from '@antumi/protocol'
 import { ALL_GROUPS, type GroupFilter } from '../agent-groups'
 import { useCore, useFileMentionsSupported } from '../core-store'
@@ -127,7 +127,7 @@ export function useChatMentionMenu({ value, setText, setValue, roots, cwd, agent
   const agentGroups = useCore((s) => s.agentGroups)
   const conversation = useCore((s) => conversationId ? s.conversations[conversationId] : null)
   const tasks = useCore((state) => state.tasks)
-  const draftSupported = Boolean(draft && rpc?.features.includes('draft-mention-targets'))
+  const draftSupported = Boolean(draft && agent && agentDescriptor(agent).capabilities.antumiMcp !== false && rpc?.features.includes('draft-mention-targets'))
   const eligible = conversation ? canDelegate(conversation, Boolean(conversation.taskId && tasks[conversation.taskId]?.squadId), conversation.profile ? profiles[conversation.profile.id] ?? null : null) : draftSupported
   const delegates = Boolean(rpc?.features.includes('agent-profiles') && eligible)
   const teamsSupported = Boolean(rpc?.features.includes('squad-calls') && eligible)

@@ -29,7 +29,7 @@ export function useDiscussionAttachments(busy: boolean, draft?: DraftAttachments
   const pictures = useImageUploads(draft?.images ?? localImages, draft?.setImages ?? setLocalImages)
   const waiting = uploading || pictures.uploading > 0 || (draft?.uploading ?? false)
 
-  const uploadTexts = async (texts: File[]) => {
+  const uploadTexts = async (texts: File[], onUploaded?: () => void) => {
     if (!texts.length) return
     setUploading(true)
     try {
@@ -51,21 +51,23 @@ export function useDiscussionAttachments(busy: boolean, draft?: DraftAttachments
           const uploadId = await uploadAttachment(rpc, new Uint8Array(await file.arrayBuffer()))
           return rpc.call('attachments.commitDiscussionText', { uploadId, name: file.name })
         })
-        if (uploaded && !added.some((each) => each.id === uploaded.id && each.name === uploaded.name)) {
+        if (!uploaded) continue
+        if (!added.some((each) => each.id === uploaded.id && each.name === uploaded.name)) {
           added.push(uploaded)
           setFiles([...added])
         }
+        onUploaded?.()
       }
     } finally {
       setUploading(false)
     }
   }
 
-  const add = async (picked: File[]) => {
+  const add = async (picked: File[], onTextUploaded?: () => void) => {
     if (!enabled || busy || waiting) return
     const upload = async () => {
       const images = picked.filter(image)
-      await Promise.all([images.length ? pictures.add(images) : undefined, uploadTexts(picked.filter((file) => !image(file)))])
+      await Promise.all([images.length ? pictures.add(images) : undefined, uploadTexts(picked.filter((file) => !image(file)), onTextUploaded)])
     }
     await (draft ? draft.upload(upload) : upload())
   }
@@ -77,6 +79,7 @@ export function useDiscussionAttachments(busy: boolean, draft?: DraftAttachments
   }
   return {
     enabled, waiting,
+    addText: (file: File, onUploaded: () => void) => add([file], onUploaded),
     hasAttachments: pictures.images.length > 0 || files.length > 0,
     value: { ...(pictures.images.length ? { images: pictures.images.map(({ id }) => id) } : {}), ...(files.length ? { files } : {}) },
     clear: () => { (draft?.setImages ?? setLocalImages)([]); setFiles([]) },

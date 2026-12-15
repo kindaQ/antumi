@@ -139,7 +139,8 @@ const AGENT_WIRES: Record<string, string[]> = {
   pi: ['openai-chat', 'openai-responses', 'anthropic'],
   dsh: ['openai-chat', 'openai-responses', 'anthropic'],
   zcode: ['anthropic', 'openai-chat', 'openai-responses'],
-  antigravity: ['gemini']
+  antigravity: ['gemini'],
+  workbuddy: ['openai-chat']
 }
 
 export function agentTakesProviders(agent: string): boolean {

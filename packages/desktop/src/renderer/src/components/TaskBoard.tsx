@@ -1,6 +1,6 @@
 import { SourceUpdatesPanel, SourceCommentBadge } from './SourceUpdatesPanel'
 import { getLocale, localized, t, tr } from '../i18n'
-import { useCallback, useEffect, useMemo, useState, type DragEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type DragEvent, type MouseEvent } from 'react'
 import { create } from 'zustand'
 import { AGENT_KINDS, type AgentKind, manualMoves, type Task, type TaskStatus } from '@antumi/protocol'
 import { timeAgo } from '../conversation-state'
@@ -8,15 +8,17 @@ import { selectTask, setNewTaskOpen, useCore } from '../core-store'
 import { agentLabel, STATUS_LABEL } from '../labels'
 import { setPreference, TASK_SORTS, usePreferences } from '../preferences'
 import { isShortcut, recordingShortcut, useShortcutLabel } from '../keyboard-shortcuts'
-import { boardColumns, boardProjects, canDropOn, type BoardColumn, type BoardFilter, type TaskSort } from '../task-board'
+import { boardLanes, boardProjects, boardTasks, canDropOn, type BoardColumn, type BoardFilter, type BoardView, type TaskSort } from '../task-board'
 import { waitingOn } from '../task-waiting'
 import { saveTaskText } from '../unsaved-edits'
 import { ChatPicker } from './ChatPicker'
 import { menuPoint, type MenuPoint } from './ContextMenu'
 import { AgentAvatar } from './AgentAvatar'
-import { AgentIcon } from './icons'
+import { AgentIcon, SquadIcon } from './icons'
 import { executorValue, pickedExecutor, useTaskProfile } from './TaskExecutorPicker'
 import { projectName, projectNames } from './ProjectPicker'
+import { ProjectIcon } from './ProjectIcon'
+import { Segmented } from './SettingsControls'
 import { StatusIcon } from './StatusIcon'
 import { cardAction, moveTask, TaskContextMenu, useChatTurn } from './TaskActions'
 import { TaskAlerts } from './TaskAlerts'
@@ -43,17 +45,16 @@ const SORT_LABEL: Record<TaskSort, string> = localized(() => ({ recent: t('TaskB
 // Kept while a task is open, so going back finds the board as it was left.
 const useBoardFilter = create<BoardFilter & { allDone: boolean }>(() => ({ query: '', project: null, agent: null, profile: null, allDone: false }))
 
-// The tasks, one column per status. Each card offers the step that moves its task on; the rest is
-// in the task itself, which a click opens.
 export function TaskBoard() {
   const newTaskKey = useShortcutLabel('new-task')
   const tasks = useCore((s) => s.tasks)
   const filter = useBoardFilter()
+  const view = usePreferences((p) => p.taskBoardView)
   const sort = usePreferences((p) => p.taskSort)
   const abandoned = usePreferences((p) => p.showAbandonedTasks)
   const list = useMemo(() => Object.values(tasks), [tasks, getLocale()])
-  const columns = useMemo(
-    () => boardColumns(list, filter, sort, { abandoned, allDone: filter.allDone }),
+  const { columns, rows, hidden } = useMemo(
+    () => boardTasks(list, filter, sort, { abandoned, allDone: filter.allDone }),
     [list, filter, sort, abandoned, getLocale()]
   )
   const [menu, setMenu] = useState<{ id: string; at: MenuPoint } | null>(null)
@@ -77,11 +78,28 @@ export function TaskBoard() {
     event.dataTransfer.effectAllowed = 'move'
     event.dataTransfer.setData('application/x-antumi-task', id)
   }, [])
-  const dropOn = useCallback((status: TaskStatus, event: DragEvent<HTMLElement>) => {
-    event.preventDefault()
-    if (dragId !== null && canDropOn(tasks, dragId, status)) void moveTask(dragId, status)
-    endDrag()
-  }, [tasks, dragId, endDrag])
+
+  function dropZone(status: TaskStatus, project?: string | null) {
+    const allowed = dragId !== null && canDropOn(tasks, dragId, status, project)
+    return {
+      'data-drop-allowed': allowed || undefined,
+      'data-drop-target': (allowed && dropTarget === status) || undefined,
+      onDragOver(event: DragEvent<HTMLElement>) {
+        if (!allowed) return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'move'
+        setDropTarget(status)
+      },
+      onDragLeave(event: DragEvent<HTMLElement>) {
+        if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDropTarget(null)
+      },
+      onDrop(event: DragEvent<HTMLElement>) {
+        event.preventDefault()
+        if (allowed) void moveTask(dragId, status)
+        endDrag()
+      }
+    }
+  }
 
   // N writes a task down, unless it is being typed somewhere or a dialog or menu is up.
   useEffect(() => {
@@ -96,10 +114,92 @@ export function TaskBoard() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
+  const renderTask = (task: Task) => (
+    <TaskCard
+      key={task.id}
+      view={view}
+      task={task}
+      tasks={tasks}
+      now={now}
+      fresh={freshId === task.id}
+      renaming={renamingId === task.id}
+      menuOpen={menu?.id === task.id}
+      draggable={(view === 'board' || view === 'swimlanes') && renamingId !== task.id && manualMoves(task.status).length > 0}
+      dragging={dragId === task.id}
+      onDragBegin={beginDrag}
+      onDragEnd={endDrag}
+      onRenamed={() => setRenamingId(null)}
+      onMenu={(at) => setMenu({ id: task.id, at })}
+    />
+  )
+  const quickAdd = <TaskQuickAdd onCreated={setFreshId} />
+  const empty = <p className="task-board-column-empty">{narrowed ? t('DependencyPicker.noMatchingTasks') : t('TaskBoard.empty')}</p>
+  const more = hidden > 0 && (
+    <button type="button" className="task-board-more" onClick={() => useBoardFilter.setState({ allDone: true })}>{tr('TaskBoard.showEarlier', { hidden })}</button>
+  )
+
+  function renderRows() {
+    if (!rows.length) return empty
+    if (view === 'list') {
+      return <ul className="task-board-list">{rows.map((task) => <li key={task.id}>{renderTask(task)}</li>)}</ul>
+    }
+    if (view === 'table') {
+      return (
+        <table className="task-board-table">
+          <thead><tr>
+            <th scope="col">{t('ConversationList.title')}</th>
+            <th scope="col">{t('TaskActions.status')}</th>
+            <th scope="col">{t('ConversationPeek.projects')}</th>
+            <th scope="col">{t('NewTaskDialog.assignee')}</th>
+            <th scope="col">{t('ConversationList.recentActivity')}</th>
+            <th scope="col">{t('TaskBoard.action')}</th>
+          </tr></thead>
+          <tbody>{rows.map(renderTask)}</tbody>
+        </table>
+      )
+    }
+    return (
+      <table className="task-board-lanes" style={{ minWidth: 144 + 240 * columns.length, maxWidth: 144 + 400 * columns.length }}>
+        <thead><tr>
+          <th scope="col">{t('TaskBoard.primaryProject')}</th>
+          {columns.map((column) => (
+            <th scope="col" key={column.status} data-status={column.status}>
+              <span className="task-board-column-title"><ColumnTitle column={column} /></span>
+            </th>
+          ))}
+        </tr></thead>
+        <tbody>
+          {boardLanes(rows).map(([project, lane]) => (
+            <tr key={project ?? ''}>
+              <th scope="row" title={project ?? undefined}>
+                {project ? <><ProjectIcon path={project} />{projectName(project)}</> : t('ProjectPicker.noProject')}
+              </th>
+              {columns.map(({ status }) => (
+                <td key={status} data-status={status} {...dropZone(status, project)}>{lane[status]?.map(renderTask)}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    )
+  }
+
   return (
     <section className="task-board" aria-label={t('GitInspector.task')}>
       <header className="task-board-header">
         <h2>{t('GitInspector.task')}</h2>
+        <span id="task-board-view" hidden>{t('TaskBoard.view')}</span>
+        <Segmented<BoardView>
+          labelId="task-board-view"
+          value={view}
+          options={[
+            { value: 'board', label: t('TaskBoard.board') },
+            { value: 'list', label: t('TaskBoard.list') },
+            { value: 'table', label: t('TaskBoard.table') },
+            { value: 'swimlanes', label: t('TaskBoard.swimlanes') }
+          ]}
+          onChange={(next) => setPreference('taskBoardView', next)}
+        />
         <input
           className="input task-board-search"
           type="search"
@@ -120,48 +220,26 @@ export function TaskBoard() {
         <SortButton value={sort} />
         <button type="button" className="button primary task-board-new" onClick={() => setNewTaskOpen(true)}>{tr('TaskBoard.newTask', { value1: <span className="task-board-key">{newTaskKey}</span> })}</button>
       </header>
-      <TaskDependencies columns={columns}>
-        <div className="task-board-columns">
-          {columns.map((column) => (
-            <Column
-              key={column.status}
-              column={column}
-              narrowed={narrowed}
-              top={column.status === 'pending' && <TaskQuickAdd onCreated={setFreshId} />}
-              dropAllowed={dragId !== null && canDropOn(tasks, dragId, column.status)}
-              dropTarget={dropTarget === column.status}
-              onDragOver={(event) => {
-                if (dragId === null || !canDropOn(tasks, dragId, column.status)) return
-                event.preventDefault()
-                event.dataTransfer.dropEffect = 'move'
-                setDropTarget(column.status)
-              }}
-              onDragLeave={(event) => {
-                if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDropTarget(null)
-              }}
-              onDrop={(event) => dropOn(column.status, event)}
-            >
-              {column.tasks.map((task) => (
-                <TaskCard
-                  key={task.id}
-                  task={task}
-                  tasks={tasks}
-                  now={now}
-                  fresh={freshId === task.id}
-                  renaming={renamingId === task.id}
-                  menuOpen={menu?.id === task.id}
-                  draggable={renamingId !== task.id && manualMoves(task.status).length > 0}
-                  dragging={dragId === task.id}
-                  onDragBegin={beginDrag}
-                  onDragEnd={endDrag}
-                  onRenamed={() => setRenamingId(null)}
-                  onMenu={(at) => setMenu({ id: task.id, at })}
-                />
-              ))}
-            </Column>
-          ))}
+      {view === 'board' ? (
+        <TaskDependencies columns={columns}>
+          <div className="task-board-columns">
+            {columns.map((column) => (
+              <section key={column.status} className="task-board-column" aria-label={STATUS_LABEL[column.status]} data-status={column.status} {...dropZone(column.status)}>
+                <h3 className="task-board-column-title"><ColumnTitle column={column} /></h3>
+                {column.status === 'pending' ? quickAdd : column.total === 0 && empty}
+                {column.tasks.map(renderTask)}
+                {column.status === 'done' && more}
+              </section>
+            ))}
+          </div>
+        </TaskDependencies>
+      ) : (
+        <div className="task-board-rows">
+          {quickAdd}
+          {renderRows()}
+          {more}
         </div>
-      </TaskDependencies>
+      )}
       {menu && menuTask && (
         <TaskContextMenu task={menuTask} at={menu.at} onClose={closeMenu} onRename={() => setRenamingId(menuTask.id)} />
       )}
@@ -169,44 +247,18 @@ export function TaskBoard() {
   )
 }
 
-function Column({ column, narrowed, top, dropAllowed, dropTarget, onDragOver, onDragLeave, onDrop, children }: {
-  column: BoardColumn
-  narrowed: boolean
-  top?: ReactNode
-  dropAllowed: boolean
-  dropTarget: boolean
-  onDragOver: (event: DragEvent<HTMLElement>) => void
-  onDragLeave: (event: DragEvent<HTMLElement>) => void
-  onDrop: (event: DragEvent<HTMLElement>) => void
-  children: ReactNode
-}) {
-  const hidden = column.total - column.tasks.length
+function ColumnTitle({ column }: { column: BoardColumn }) {
   return (
-    <section
-      className="task-board-column"
-      aria-label={STATUS_LABEL[column.status]}
-      data-status={column.status}
-      data-drop-allowed={dropAllowed || undefined}
-      data-drop-target={dropTarget || undefined}
-      onDragOver={onDragOver}
-      onDragLeave={onDragLeave}
-      onDrop={onDrop}
-    >
-      <h3 className="task-board-column-title">
-        <StatusIcon status={column.status} decorative />
-        <span>{STATUS_LABEL[column.status]}</span>
-        <span className="count">{column.total}</span>
-      </h3>
-      {top}
-      {column.total === 0 ? !top && <p className="task-board-column-empty">{narrowed ? t('DependencyPicker.noMatchingTasks') : t('TaskBoard.empty')}</p> : children}
-      {hidden > 0 && (
-        <button type="button" className="task-board-more" onClick={() => useBoardFilter.setState({ allDone: true })}>{tr('TaskBoard.showEarlier', { hidden: hidden })}</button>
-      )}
-    </section>
+    <>
+      <StatusIcon status={column.status} decorative />
+      <span>{STATUS_LABEL[column.status]}</span>
+      <span className="count">{column.total}</span>
+    </>
   )
 }
 
-function TaskCard({ task, tasks, now, fresh, renaming, menuOpen, draggable, dragging, onDragBegin, onDragEnd, onRenamed, onMenu }: {
+function TaskCard({ view, task, tasks, now, fresh, renaming, menuOpen, draggable, dragging, onDragBegin, onDragEnd, onRenamed, onMenu }: {
+  view: BoardView
   task: Task
   tasks: Readonly<Record<string, Task>>
   now: number
@@ -225,29 +277,29 @@ function TaskCard({ task, tasks, now, fresh, renaming, menuOpen, draggable, drag
   const pullRequests = livePullRequests(usePullRequests(task.id))
   const dependencies = task.dependsOn.map((id) => tasks[id]).filter((dependency) => dependency !== undefined)
   const profile = useTaskProfile(task)
+  const squadName = useCore((s) => task.squadId ? s.squads[task.squadId]?.name : undefined)
   const action = cardAction(task, dependencies, turn, pullRequests, profile)
   // A chat task that has not started its work: planning, or holding the plan it saved.
   const planning = task.status === 'pending' && task.conversationId !== null
-  const agent = profile?.name ?? (task.agent ? agentLabel(task.agent) : 'Agent')
-  return (
-    <article
-      className="task-card"
-      data-task-id={task.id}
-      data-menu-open={menuOpen || undefined}
-      data-fresh={fresh || undefined}
-      data-abandoned={task.status === 'abandoned' || undefined}
-      data-dragging={dragging || undefined}
-      draggable={draggable}
-      onDragStart={(event) => onDragBegin(task.id, event)}
-      onDragEnd={onDragEnd}
-      onClick={(event) => {
-        if (!renaming && !(event.target instanceof Element && event.target.closest('.task-card-action'))) selectTask(task.id)
-      }}
-      onContextMenu={(event) => {
-        event.preventDefault()
-        onMenu(menuPoint(event))
-      }}
-    >
+  const assignee = task.squadId ? squadName ?? t('NewTaskDialog.developmentSquad')
+    : profile?.name ?? (task.agent ? agentLabel(task.agent) : t('TaskExecutorPicker.chooseLater'))
+  const projects = projectNames(task.repos.map((repo) => repo.path))
+  const attributes = {
+    className: 'task-card',
+    'data-task-id': task.id,
+    'data-menu-open': menuOpen || undefined,
+    'data-fresh': fresh || undefined,
+    'data-abandoned': task.status === 'abandoned' || undefined,
+    onClick(event: MouseEvent<HTMLElement>) {
+      if (!renaming && !(event.target instanceof Element && event.target.closest('.task-card-action'))) selectTask(task.id)
+    },
+    onContextMenu(event: MouseEvent<HTMLElement>) {
+      event.preventDefault()
+      onMenu(menuPoint(event))
+    }
+  }
+  const summary = (
+    <>
       {renaming ? (
         <TitleEditor title={task.title} label={t('NewTaskDialog.taskTitle')} onSave={(title) => saveTaskText(task.id, 'title', title)} onDone={onRenamed} />
       ) : (
@@ -267,26 +319,61 @@ function TaskCard({ task, tasks, now, fresh, renaming, menuOpen, draggable, drag
       )}
       <TaskAlerts task={task} />
       {activity && <TaskActivity activity={activity} />}
+    </>
+  )
+  const assigneeIcon = <span className="task-card-agent" title={assignee}>{task.squadId ? <SquadIcon /> : profile ? <AgentAvatar id={profile.id} /> : <AgentIcon agent={task.agent} />}</span>
+  const time = <span className="task-card-time">{timeAgo(task.updatedAt, now)}</span>
+  const button = action && (
+    <span className="task-card-action">
+      <button
+        type="button"
+        className="button"
+        aria-disabled={action.reason !== null}
+        data-tooltip={action.reason ? t('TaskBoard.cannotYet', { value1: action.label, value2: action.reason }) : action.hint}
+        onClick={() => {
+          if (!action.reason) action.run()
+        }}
+      >
+        {action.label}
+      </button>
+    </span>
+  )
+  if (view === 'table') {
+    return (
+      <tr {...attributes}>
+        <td><div className="task-card-summary">{summary}</div></td>
+        <td><span className="status-pill" data-status={task.status}><StatusIcon status={task.status} decorative />{STATUS_LABEL[task.status]}</span></td>
+        <td title={projects}>{projects}</td>
+        <td>
+          {task.squadId || profile || task.agent
+            ? <span className="task-card-meta" title={assignee}>{assigneeIcon}<span className="task-card-assignee">{assignee}</span></span>
+            : assignee}
+        </td>
+        <td>{time}</td>
+        <td>{button}</td>
+      </tr>
+    )
+  }
+  return (
+    <article
+      {...attributes}
+      data-dragging={dragging || undefined}
+      draggable={draggable}
+      onDragStart={(event) => onDragBegin(task.id, event)}
+      onDragEnd={onDragEnd}
+    >
+      {view === 'list' ? (
+        <>
+          <StatusIcon status={task.status} />
+          <div className="task-card-summary">{summary}</div>
+        </>
+      ) : summary}
       <span className="task-card-meta">
-        <span className="task-card-agent" title={agent}>{profile ? <AgentAvatar id={profile.id} /> : <AgentIcon agent={task.agent} />}</span>
-        <span className="task-card-project">{projectNames(task.repos.map((repo) => repo.path))}</span>
-        <span className="task-card-time">{timeAgo(task.updatedAt, now)}</span>
+        {assigneeIcon}
+        <span className="task-card-project" title={projects}>{projects}</span>
+        {time}
       </span>
-      {action && (
-        <span className="task-card-action">
-          <button
-            type="button"
-            className="button"
-            aria-disabled={action.reason !== null}
-            data-tooltip={action.reason ? t('TaskBoard.cannotYet', { value1: action.label, value2: action.reason }) : action.hint}
-            onClick={() => {
-              if (!action.reason) action.run()
-            }}
-          >
-            {action.label}
-          </button>
-        </span>
-      )}
+      {button}
     </article>
   )
 }

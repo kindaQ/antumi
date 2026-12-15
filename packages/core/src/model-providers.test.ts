@@ -207,6 +207,68 @@ describe('ModelProviderStore', () => {
     expect(reloaded.resolve(saved.id)?.apiKey).toBe(KEY)
   })
 
+  it('drops orphan keys when the providers file does not exist', async () => {
+    await credentials.set('model-provider', 'orphan-1.1', { kind: 'model-provider', payload: { apiKey: 'orphan' }, account: null, updatedAt: 0 })
+    const reloaded = new ModelProviderStore(file, credentials)
+    await reloaded.load()
+    expect(reloaded.list()).toEqual([])
+    expect(credentials.instances('model-provider')).toEqual([])
+  })
+
+  it.each([
+    ['malformed JSON', () => '{not json'],
+    ['a JSON null payload', () => 'null'],
+    ['an unrecognized file schema', () => JSON.stringify({ version: 2, providers: [] })],
+    ['an unknown preset id', (original: string) => original.replace('"volcengine-agent-plan"', '"future-preset"')]
+  ])('keeps saved provider keys when loading %s fails', async (_label, corrupt) => {
+    const first = await store.save(preset())
+    const second = await store.save(custom({ apiKey: 'sk-second-secret-5678' }))
+    const original = await readFile(file, 'utf8')
+    await writeFile(file, corrupt(original))
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const reloaded = new ModelProviderStore(file, credentials)
+      await reloaded.load()
+      expect(reloaded.list()).toEqual([])
+      expect(log).toHaveBeenCalledTimes(1)
+      expect(credentials.instances('model-provider').sort()).toEqual([`${first.id}.1`, `${second.id}.1`].sort())
+      expect(credentials.get('model-provider', `${first.id}.1`)?.payload.apiKey).toBe(KEY)
+      expect(credentials.get('model-provider', `${second.id}.1`)?.payload.apiKey).toBe('sk-second-secret-5678')
+      // Nor does a save write the file over with nothing of what it held.
+      const unreadable = await readFile(file, 'utf8')
+      await expect(reloaded.save(custom({ apiKey: 'sk-third-0000' }))).rejects.toMatchObject({ reason: 'model-providers-unreadable' })
+      expect(await readFile(file, 'utf8')).toBe(unreadable)
+      expect(credentials.instances('model-provider')).toHaveLength(2)
+
+      await writeFile(file, original)
+      await reloaded.load()
+      expect(reloaded.resolve(first.id)?.apiKey).toBe(KEY)
+      expect(reloaded.resolve(second.id)?.apiKey).toBe('sk-second-secret-5678')
+    } finally {
+      log.mockRestore()
+    }
+  })
+
+  it('keeps saved provider keys when reading the file fails with an I/O error', async () => {
+    const first = await store.save(preset())
+    const second = await store.save(custom({ apiKey: 'sk-second-secret-5678' }))
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const unreadable = new ModelProviderStore(dir, credentials)
+      await unreadable.load()
+      expect(unreadable.list()).toEqual([])
+      expect(log).toHaveBeenCalledTimes(1)
+      expect(credentials.instances('model-provider').sort()).toEqual([`${first.id}.1`, `${second.id}.1`].sort())
+
+      const recovered = new ModelProviderStore(file, credentials)
+      await recovered.load()
+      expect(recovered.resolve(first.id)?.apiKey).toBe(KEY)
+      expect(recovered.resolve(second.id)?.apiKey).toBe('sk-second-secret-5678')
+    } finally {
+      log.mockRestore()
+    }
+  })
+
   it('removes a provider with its key', async () => {
     const saved = await store.save(preset())
     await store.remove(saved.id)
@@ -538,6 +600,34 @@ describe('ModelProviderStore', () => {
       conversationsStore.close()
       vi.unstubAllGlobals()
     }
+  })
+
+  it('tells whoever asked when a key is written or dropped, and only then', async () => {
+    const seen: string[] = []
+    store = new ModelProviderStore(file, credentials, () => {}, (kind) => `${kind}-${++seq}`, async (id) => { seen.push(id) })
+    await store.load()
+    const saved = await store.save(custom())
+    // A key written is a key the conversations running on the old one no longer have.
+    expect(seen).toEqual([saved.id])
+    // An edit that leaves the key alone stops nothing: they still run on the key they started on.
+    await store.save(custom({ id: saved.id, apiKey: null, name: 'Renamed' }))
+    expect(seen).toEqual([saved.id])
+    await store.save(custom({ id: saved.id, apiKey: 'sk-rotated-key-4321' }))
+    expect(seen).toEqual([saved.id, saved.id])
+    await store.remove(saved.id)
+    expect(seen).toEqual([saved.id, saved.id, saved.id])
+    expect(store.list()).toEqual([])
+  })
+
+  it('saves a provider even when the stop it asked for throws', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    store = new ModelProviderStore(file, credentials, () => {}, (kind) => `${kind}-${++seq}`, async () => {
+      throw new Error('gateway will not come down')
+    })
+    await store.load()
+    await expect(store.save(custom())).resolves.toMatchObject({ hasKey: true })
+    expect(logged).toHaveBeenCalledWith("[antumi-core] stopping what ran on custom-1's old key failed:", 'gateway will not come down')
+    expect(store.resolve('custom-1')?.apiKey).toBe(KEY)
   })
 
 })

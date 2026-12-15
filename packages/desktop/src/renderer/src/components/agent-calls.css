@@ -24,14 +24,12 @@
 .delegation-record { min-width: 0; padding: 8px 12px; font-size: 12px; }
 .delegation-record-head { display: flex; align-items: center; gap: 8px; }
 .delegation-record-head > svg, .delegation-record-head > .agent-avatar { width: 18px; height: 18px; flex-shrink: 0; }
-.delegation-record-head strong { min-width: 0; flex: 1; overflow-wrap: anywhere; font-weight: 500; }
-.delegation-model { flex-shrink: 0; white-space: nowrap; }
+.delegation-record-head strong { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .delegation-status { flex-shrink: 0; color: var(--text-muted); }
 .delegation-status[data-state='completed'] { color: var(--status-done); }
 .delegation-status[data-state='running'], .delegation-status[data-state='starting'] { color: var(--status-running); }
 .delegation-status[data-state='awaiting'] { color: var(--warning); }
 .delegation-status[data-state='failed'] { color: var(--danger); }
-.delegation-record time { display: block; margin-top: 4px; color: var(--text-3); font-size: inherit; }
 .delegation-record p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
 .delegation-instruction { margin: 12px 0; }
 .delegation-instruction summary { position: relative; padding-left: 12px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.6; cursor: pointer; }
@@ -43,6 +41,31 @@
 .delegation-result p { margin: 0; padding: 0 10px 10px; }
 .delegation-record-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
 .delegation-record-actions .link-button { margin-left: 0; font-size: 12px; }
+.delegation-history-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-inline-start: auto; }
+.delegation-history-actions .link-button { margin: 0; color: var(--text-muted); }
+.agent-call-more.link-button { display: block; margin: 8px auto 0; padding: 4px 8px; font-size: 12px; }
+.agent-call-history { gap: 0; margin-top: 8px; }
+.agent-call-history .delegation-item + .delegation-item { border-top: 1px solid var(--border); }
+.agent-call-record { padding: 0; }
+.agent-call-summary { display: block; width: 100%; min-width: 0; padding: 8px; border: 0; border-radius: var(--radius); background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.agent-call-summary:hover { background: var(--fill); }
+.agent-call-summary:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.agent-call-summary .delegation-record-head { gap: 4px; }
+.agent-call-summary .delegation-record-head > svg:first-child { width: 12px; height: 12px; color: var(--text-3); }
+.agent-call-summary[aria-expanded='true'] .delegation-record-head > svg:first-child { transform: rotate(90deg); }
+.agent-call-summary .delegation-status { flex: 0 1 auto; max-width: 45%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-call-summary-meta { display: flex; align-items: baseline; gap: 8px; padding-inline-start: 16px; color: var(--text-muted); }
+.agent-call-preview, .agent-call-summary-meta time { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-call-preview { flex: 1; }
+.agent-call-summary-meta time { max-width: 55%; color: var(--text-3); }
+.agent-call-detail { padding: 0 8px 8px 24px; }
+.agent-call-model { margin: 0; }
+.agent-call-mode { margin: 0; color: var(--text-muted); }
+/* Working in less than its caller now: it asks the user more than the caller would. */
+.agent-call-mode[data-narrower] { color: var(--warning-text); }
+.agent-call-detail .delegation-result { margin: 8px 0; }
+.agent-call-detail .delegation-record-actions { margin-top: 8px; gap: 8px 12px; }
+
 /* A result message whose results cannot be read back: a note and the history. */
 .delegation-delivery-plain { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--text-muted); font-size: 12px; }
 .delegation-delivery-plain > svg { width: 16px; height: 16px; }
@@ -50,7 +73,7 @@
 /* Results back: a row as a call's is, each agent by its mark and its state in its colour after the
    word; opened, a section each under the row's text, as a subagent's result reads. */
 .delegation-delivery-agent { display: inline-flex; align-items: center; gap: 4px; }
-.delegation-delivery-agent > svg { width: 14px; height: 14px; flex-shrink: 0; }
+.delegation-delivery-agent > svg, .delegation-delivery-agent > .agent-avatar { width: 14px; height: 14px; flex-shrink: 0; }
 .delegation-delivery-state[data-state='completed'] { color: var(--status-done); }
 .delegation-delivery-state[data-state='failed'] { color: var(--danger); }
 .delegation-delivery-body { display: flex; flex-direction: column; gap: 12px; margin: 2px 0 8px 22px; animation: chat-entry-in 0.18s cubic-bezier(0.2, 0.8, 0.2, 1) both; }

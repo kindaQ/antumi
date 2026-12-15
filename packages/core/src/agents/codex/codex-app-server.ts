@@ -1,14 +1,15 @@
+import path from 'node:path'
 import { stripAnsi } from '../../ansi-text'
 import type { ChatModelRequest, ModelTokens, WorkFailureReason } from '@antumi/protocol'
 import { createRequestDraft, finalizeRequestDraft, recordVisibleText, visibleOutputTokens, type RequestDraft } from '../../turn-requests'
 import { z } from 'zod'
-import { browserToolKind, ChatPermissionMode, CODEX_IMAGE_GENERATION, CODEX_IMAGE_VIEW, CONTEXT_COMPACTED, hasLeadingChatReference, takeImageMarkers, type ChatDecision, type ChatDiff, type ChatImage, type ChatItem, type ChatModel, type ChatOption, type ChatQuestion, type ChatReference, type ChatTodo, type ChatToolStatus, type ChatTurnActivity, type ChatTurnState } from '@antumi/protocol'
+import { browserToolKind, ChatPermissionMode, ChatServiceTier, offersServiceTier, CODEX_IMAGE_GENERATION, CODEX_IMAGE_VIEW, CONTEXT_COMPACTED, hasLeadingChatReference, takeImageMarkers, type ChatDecision, type ChatDiff, type ChatImage, type ChatItem, type ChatModel, type ChatOption, type ChatQuestion, type ChatReference, type ChatTodo, type ChatToolStatus, type ChatTurnActivity, type ChatTurnState } from '@antumi/protocol'
 import { choiceDecisions, codexAnswerAllows, codexChoiceOf, codexChoices, type CodexChoice } from '../../approval-choices'
 import { wrappedShellScript } from '../../command-rules'
 import { describeBrowserTool, showBrowserInput } from '../../browser-tools'
 import { keepImageBlocks, markKeptImages, stripImageBytes } from '../../image-frames'
 import { AntumiRequests } from '../../antumi-requests'
-import { messageText, steerRefusedText, type ChatAnswer, type ChatDriver, type ChatImageFile, type ChatOutgoing, type ChatPreferences, type ChatRecord, type ChatStageOptions, type StageMessage } from '../../chat-driver'
+import { messageText, QUESTION_REPLY_PREFIX, steerRefusedText, type ChatAnswer, type ChatDriver, type ChatImageFile, type ChatOutgoing, type ChatPreferences, type ChatRecord, type ChatStageOptions, type StageMessage } from '../../chat-driver'
 import { ChatItems, clip, type UsageLimitHit } from '../../chat-items'
 import { ChatQueue } from '../../chat-queue'
 import { StageState } from '../../chat-stage-state'
@@ -114,6 +115,7 @@ const Collaboration = z.looseObject({ mode: z.string() }).nullish().catch(undefi
 const ThreadOpened = z.looseObject({
   thread: z.looseObject({ id: z.string() }),
   model: z.string().nullish(),
+  serviceTier: z.string().nullish(),
   reasoningEffort: z.string().nullish(),
   approvalPolicy: z.unknown().optional(),
   sandbox: SandboxShape.optional().catch(undefined),
@@ -126,6 +128,7 @@ const SettingsUpdated = z.looseObject({
     sandboxPolicy: SandboxShape.optional().catch(undefined),
     model: z.string().nullish(),
     effort: z.string().nullish(),
+    serviceTier: z.string().nullish(),
     collaborationMode: Collaboration
   })
 })
@@ -171,10 +174,11 @@ const ModelEntry = z.looseObject({
   hidden: z.boolean().optional(),
   isDefault: z.boolean().optional(),
   supportedReasoningEfforts: z.array(z.looseObject({ reasoningEffort: z.string() })).catch([]).optional(),
+  serviceTiers: z.array(ChatServiceTier).optional().catch(undefined),
   defaultReasoningEffort: z.string().nullish()
 })
 type ModelEntry = z.infer<typeof ModelEntry>
-const ModelList = z.looseObject({ data: z.array(z.unknown()).catch([]) })
+const ModelList = z.looseObject({ data: z.array(z.unknown()).catch([]), nextCursor: z.string().nullish() })
 const SkillsList = z.looseObject({ data: z.array(z.looseObject({ skills: z.array(z.unknown()).catch([]) })).catch([]) })
 const SkillEntry = z.looseObject({
   name: z.string().min(1),
@@ -469,13 +473,12 @@ function plainQuestions(questions: ReadonlyArray<{ title: string; options?: stri
   return questions.map((question) => [question.title, ...(question.options ?? []).map((option) => `- ${option}`)].join('\n')).join('\n\n').trim()
 }
 
-// The answer as the message Codex takes it in: the choice alone for one question, each under its
-// question for several. A reply typed once for all of them goes once.
+// Include the question so Codex can identify the card even when options repeat across cards.
 function replyText(questions: readonly ChatQuestion[], answers: Readonly<Record<string, string[]>>): string {
-  const each = questions.map((question) => ({ question: question.question, answer: (answers[question.id] ?? []).join('；') }))
-  const single = new Set(each.map((one) => one.answer))
-  if (each.length === 1 || single.size === 1) return each[0]?.answer ?? ''
-  return each.filter((one) => one.answer).map((one) => `${one.question}\n→ ${one.answer}`).join('\n\n')
+  return questions.map((question) => {
+    const answer = (answers[question.id] ?? []).join('；')
+    return answer ? `${question.question}\n→ ${answer}` : ''
+  }).filter(Boolean).join('\n\n')
 }
 
 // Codex's refusal to open a thread another process is writing.
@@ -544,7 +547,13 @@ export class CodexAppServer implements ChatDriver {
   private readonly state: StageState
   private readonly queue = new ChatQueue()
   private modelsRequested = false
+  private modelsReceived = false
+  private modelsComplete = false
+  private confirmedServiceTier: string | null = null
   private configRequested = false
+  // The skills bundle's folder handed over as a root of Codex's own (ChatStageOptions.skills): once
+  // per process, which holds it in memory only. Never again on skills/changed, which it raises.
+  private skillRootsSent = false
   private skillsRequested = false
   private skills: CodexSkill[] | null = null
   private catalog: ModelEntry[] = []
@@ -552,6 +561,8 @@ export class CodexAppServer implements ChatDriver {
   private configModel: string | null = null
   private model: string | null = null
   private effort: string | null = null
+  // The speed tier the thread runs at, as picked or as Codex last reported it; null: its default.
+  private serviceTier: string | null = null
   private approvalPolicy: unknown = null
   private sandbox: Sandbox | null = null
   // Whether the thread runs in Codex's plan mode, as the last turn set it or the thread reports.
@@ -652,6 +663,10 @@ export class CodexAppServer implements ChatDriver {
     }
     if (!this.initialized || this.startError) return frames
     if (!this.initializedSent) frames.push({ method: 'initialized' })
+    // Before the thread and skills/list, which Codex then answers with the bundle's skills.
+    if (this.options.skills && !this.options.lockdown && !this.skillRootsSent) {
+      frames.push({ id: 'antumi-skill-roots', method: 'skills/extraRoots/set', params: { extraRoots: [path.join(this.options.skills.dir, '.agents', 'skills')] } })
+    }
     if (!this.threadRequested) frames.push(this.openThread())
     if (!this.modelsRequested) frames.push({ id: 'antumi-models', method: 'model/list', params: {} })
     if (!this.configRequested) frames.push({ id: 'antumi-config', method: 'config/read', params: { cwd: this.options.cwd } })
@@ -673,11 +688,26 @@ export class CodexAppServer implements ChatDriver {
   ready(): boolean {
     // A draft may already name a skill before this stage's own list arrives.
     return this.threadId !== null && !this.exited && (!this.skillsRequested || this.skills !== null)
+      && (!this.options.preferred?.serviceTier || (this.modelsReceived && !this.serviceTierFailure()))
+  }
+
+  catalogComplete(): boolean {
+    return this.modelsReceived && this.modelsComplete
   }
 
   failure(): string | null {
     if (this.startError) return this.startError
-    return this.exited && this.threadId === null ? 'exited' : null
+    return this.exited && this.threadId === null ? 'exited' : this.serviceTierFailure()
+  }
+
+  private serviceTierFailure(): string | null {
+    const tier = this.options.preferred?.serviceTier
+    if (!tier || !this.threadId || !this.modelsReceived) return null
+    const offered = this.catalog.find((model) => model.id === this.model)?.serviceTiers
+    if (offered && (tier === 'default' || offered.some((option) => option.id === tier)) && this.confirmedServiceTier === tier) return null
+    // Named as Codex names it, from whichever model offers it.
+    const label = tier === 'default' ? 'Standard' : this.catalog.flatMap((model) => model.serviceTiers ?? []).find((option) => option.id === tier)?.name ?? tier
+    return `当前 Codex 模型或账号无法使用速度档 ${label}。请选择可用的速度档或跟随默认。`
   }
 
   sessionLost(): boolean {
@@ -777,6 +807,11 @@ export class CodexAppServer implements ChatDriver {
       return []
     }
     const model = state.models.find((each) => each.id === state.model)
+    if (option === 'serviceTier') {
+      // Codex takes any tier a turn names and reports it back, so only the model's list tells.
+      if (!offersServiceTier(model, value)) throw new Rejection('chat-option-invalid', `the model offers no speed tier ${value}`)
+      return []
+    }
     if (!model?.efforts.includes(value)) throw new Rejection('chat-option-invalid', `the model takes no effort ${value}`)
     return []
   }
@@ -868,9 +903,9 @@ export class CodexAppServer implements ChatDriver {
     if (method === 'thread/settings/updated') {
       const update = SettingsUpdated.safeParse(parsed.data.params)
       if (!update.success) return null
-      const { approvalPolicy, sandboxPolicy, model, effort, collaborationMode } = update.data.threadSettings
+      const { approvalPolicy, sandboxPolicy, model, effort, serviceTier, collaborationMode } = update.data.threadSettings
       const collaboration = collaborationMode ? { mode: collaborationMode.mode } : undefined
-      return { method, params: { threadSettings: { approvalPolicy, sandboxPolicy: sandboxPolicy ? { type: sandboxPolicy.type } : undefined, model, effort, collaborationMode: collaboration } } }
+      return { method, params: { threadSettings: { approvalPolicy, sandboxPolicy: sandboxPolicy ? { type: sandboxPolicy.type } : undefined, model, effort, serviceTier, collaborationMode: collaboration } } }
     }
     if (method === 'thread/tokenUsage/updated') {
       const usage = TokenUsage.safeParse(parsed.data.params)
@@ -942,9 +977,9 @@ export class CodexAppServer implements ChatDriver {
     const method = this.requests.get(String(frame.id))
     const thread = ThreadOpened.safeParse(frame.result)
     if ((method === 'thread/start' || method === 'thread/resume') && thread.success) {
-      const { model, reasoningEffort, approvalPolicy, sandbox, collaborationMode } = thread.data
+      const { model, serviceTier, reasoningEffort, approvalPolicy, sandbox, collaborationMode } = thread.data
       const collaboration = collaborationMode ? { mode: collaborationMode.mode } : undefined
-      return { id: frame.id, result: { thread: { id: thread.data.thread.id }, model, reasoningEffort, approvalPolicy, sandbox: sandbox ? { type: sandbox.type } : undefined, collaborationMode: collaboration } }
+      return { id: frame.id, result: { thread: { id: thread.data.thread.id }, model, serviceTier, reasoningEffort, approvalPolicy, sandbox: sandbox ? { type: sandbox.type } : undefined, collaborationMode: collaboration } }
     }
     if (method === 'model/list') {
       const list = ModelList.safeParse(frame.result)
@@ -964,8 +999,8 @@ export class CodexAppServer implements ChatDriver {
     return data.flatMap((raw) => {
       const entry = ModelEntry.safeParse(raw)
       if (!entry.success || entry.data.hidden) return []
-      const { id, displayName, description, isDefault, supportedReasoningEfforts, defaultReasoningEffort } = entry.data
-      return [{ id, displayName, description, isDefault, supportedReasoningEfforts, defaultReasoningEffort }]
+      const { id, displayName, description, isDefault, supportedReasoningEfforts, defaultReasoningEffort, serviceTiers } = entry.data
+      return [{ id, displayName, description, isDefault, supportedReasoningEfforts, defaultReasoningEffort, serviceTiers }]
     })
   }
 
@@ -988,6 +1023,7 @@ export class CodexAppServer implements ChatDriver {
       label: entry.displayName ?? entry.id,
       description: entry.description ?? null,
       efforts: (entry.supportedReasoningEfforts ?? []).map((effort) => effort.reasoningEffort),
+      ...(entry.serviceTiers ? { serviceTiers: entry.serviceTiers } : {}),
       isDefault: configured ? entry.id === this.configModel : (entry.isDefault ?? false)
     }))
     const current = this.catalog.find((entry) => entry.id === this.model)
@@ -1000,6 +1036,8 @@ export class CodexAppServer implements ChatDriver {
       model: this.model,
       // A thread on its model's default effort reports none.
       effort: this.effort ?? current?.defaultReasoningEffort ?? null,
+      // Standard is what a model that lists tiers runs at unless told otherwise.
+      serviceTier: current?.serviceTiers ? this.serviceTier ?? 'default' : null,
       permissionMode: this.options.lockdown ? 'readOnly' : this.planning ? PLAN_MODE : codexMode(this.approvalPolicy, this.sandbox),
       permissionModes: this.options.lockdown ? ['readOnly'] : this.options.planOnly ? [PLAN_MODE] : this.options.readOnly ? ['readOnly'] : ['ask', 'acceptEdits', PLAN_MODE, 'readOnly', ...(this.options.allowBypass ? ['bypass'] : [])]
     })
@@ -1031,6 +1069,7 @@ export class CodexAppServer implements ChatDriver {
       sandboxPolicy: sandboxPolicy(sandbox, [...this.options.extraDirs, ...(this.options.knowledgeBase?.write ? [this.options.knowledgeBase.path] : [])], network),
       ...(this.chosen.model ? { model: this.chosen.model } : {}),
       ...(this.chosen.effort ? { effort: this.chosen.effort } : {}),
+      ...(this.chosen.serviceTier ? { serviceTier: this.chosen.serviceTier } : {}),
       ...collaboration
     }
   }
@@ -1038,8 +1077,14 @@ export class CodexAppServer implements ChatDriver {
   // Shows the choice at once; the next turn carries it to Codex, and its settings update confirms it.
   private choose(option: ChatOption, value: string): void {
     this.chosen[option] = value
-    if (option === 'model') this.model = value
+    if (option === 'model') {
+      this.model = value
+      // A tier the new model does not offer goes back to Standard, outright if the thread ran another.
+      const tier = this.chosen.serviceTier ?? this.serviceTier
+      if (tier && tier !== 'default' && !offersServiceTier(this.catalog.find((entry) => entry.id === value), tier)) this.chosen.serviceTier = this.serviceTier = 'default'
+    }
     if (option === 'effort') this.effort = value
+    if (option === 'serviceTier') this.serviceTier = value
     if (option === 'permissionMode') this.showMode(value)
   }
 
@@ -1055,7 +1100,8 @@ export class CodexAppServer implements ChatDriver {
   private openThread(): unknown {
     const { cwd, resume, fork } = this.options
     const { approvalPolicy, sandbox } = this.mode()
-    const common = { cwd, approvalPolicy, sandbox, ...(this.chosen.model ? { model: this.chosen.model } : {}), ...(this.options.lockdown ? { baseInstructions: this.options.instructions, developerInstructions: '' } : {}) }
+    const serviceTier = this.options.preferred?.serviceTier
+    const common = { cwd, approvalPolicy, sandbox, ...(this.chosen.model ? { model: this.chosen.model } : {}), ...(serviceTier ? { serviceTier } : {}), ...(this.options.lockdown ? { baseInstructions: this.options.instructions, developerInstructions: '' } : {}) }
     if (resume && fork) return { id: 'antumi-thread', method: 'thread/fork', params: { threadId: resume, lastTurnId: fork, ...common, excludeTurns: true } }
     return resume
       ? { id: 'antumi-thread', method: 'thread/resume', params: { threadId: resume, ...common, excludeTurns: true } }
@@ -1105,6 +1151,8 @@ export class CodexAppServer implements ChatDriver {
       if (thread.success && !this.threadId) {
         this.threadId = thread.data.thread.id
         this.model = thread.data.model ?? this.model
+        this.confirmedServiceTier = thread.data.serviceTier ?? null
+        this.serviceTier = this.confirmedServiceTier
         this.effort = thread.data.reasoningEffort ?? this.effort
         this.approvalPolicy = thread.data.approvalPolicy ?? this.approvalPolicy
         this.sandbox = sandboxName(thread.data.sandbox?.type) ?? this.sandbox
@@ -1129,10 +1177,15 @@ export class CodexAppServer implements ChatDriver {
         this.items.notice('warning', `没能停止后台命令：${error ?? '它已经结束了'}`, at)
       }
     } else if (method === 'model/list') {
+      this.modelsReceived = true
       const list = ModelList.safeParse(frame.result)
+      this.modelsComplete = list.success && !list.data.nextCursor
       if (list.success && !this.options.providerModels) this.catalog = this.modelEntries(list.data.data)
     } else if (method === 'config/read') {
       this.configModel = ConfigRead.safeParse(frame.result).data?.config.model ?? null
+    } else if (method === 'skills/extraRoots/set') {
+      // An older Codex goes on with its own skills only.
+      if (error) this.items.notice('warning', frame.error?.code === -32601 ? '当前 Codex 版本用不了技能库里的技能，升级 Codex 后可用' : `没能把技能库里的技能交给 Codex：${error}`, at)
     } else if (method === 'skills/list') {
       if (!error || this.skills === null) this.skills = this.skillEntries(frame.result)
     } else if (method && TURN_METHODS.has(method)) {
@@ -1233,11 +1286,12 @@ export class CodexAppServer implements ChatDriver {
       case 'thread/settings/updated': {
         const update = SettingsUpdated.safeParse(params)
         if (!update.success) return
-        const { approvalPolicy, sandboxPolicy, model, effort, collaborationMode } = update.data.threadSettings
+        const { approvalPolicy, sandboxPolicy, model, effort, serviceTier, collaborationMode } = update.data.threadSettings
         if (approvalPolicy !== undefined) this.approvalPolicy = approvalPolicy
         this.sandbox = sandboxName(sandboxPolicy?.type) ?? this.sandbox
         if (model) this.model = model
         if (effort !== undefined) this.effort = effort
+        if (serviceTier !== undefined) this.serviceTier = serviceTier
         if (collaborationMode) this.planning = this.threadPlanning = collaborationMode.mode === PLAN_MODE
         return
       }
@@ -1722,8 +1776,8 @@ export class CodexAppServer implements ChatDriver {
   }
 
   private sent(frame: Frame, at: number, ref: string | undefined, images: readonly ChatImage[], strict = false, out?: Extract<ChatRecord, { dir: 'out' }>): void {
-    // Whatever the user says next answers, or passes over, what was asked in passing.
-    if (frame.method === 'turn/start' || frame.method === 'turn/steer') {
+    // A card reply already closed its own question. Only a regular message passes over the rest.
+    if ((frame.method === 'turn/start' || frame.method === 'turn/steer') && !ref?.startsWith(QUESTION_REPLY_PREFIX)) {
       for (const requestId of [...this.asks.keys()]) this.closeAsk(requestId, null, at)
     }
     if (frame.method !== undefined && frame.id !== undefined) {
@@ -1732,6 +1786,7 @@ export class CodexAppServer implements ChatDriver {
       if (frame.method === 'thread/start' || frame.method === 'thread/resume' || frame.method === 'thread/fork') this.threadRequested = true
       if (frame.method === 'model/list') this.modelsRequested = true
       if (frame.method === 'config/read') this.configRequested = true
+      if (frame.method === 'skills/extraRoots/set') this.skillRootsSent = true
       if (frame.method === 'skills/list') this.skillsRequested = true
       if (frame.method === 'turn/interrupt') {
         this.interrupts++
@@ -1923,6 +1978,7 @@ export class CodexAppServer implements ChatDriver {
     for (const [requestId, pending] of [...this.pending]) {
       if (pending.kind === 'plan') this.resolve(requestId, 'cancelled', null, at)
     }
+    for (const requestId of this.asks.keys()) this.closeAsk(requestId, null, at)
     this.antumi.cancelAll(at)
     this.exited = true
     const plain = stripAnsi(stderr)

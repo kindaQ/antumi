@@ -5,6 +5,7 @@ import { useReducedMotion } from 'react-native-reanimated'
 import type { AgentCall } from '@antumi/protocol'
 import { Sheet } from '../components/sheet'
 import { Markdown } from '../components/markdown'
+import { useSavedFace } from '../components/agent-face'
 import { AgentAvatar, Button, EmptyState, IconButton, Muted, Screen, tap } from '../components/ui'
 import { strings, t } from '../i18n'
 import { pop } from '../navigation'
@@ -28,6 +29,8 @@ function DelegationRow({ call, online, reducedMotion }: { call: AgentCall; onlin
   const [opening, setOpening] = useState(false)
   const starting = call.state === 'queued' || call.state === 'starting'
   const waiting = call.state === 'queued' && call.waiting ? strings.delegationQueue[call.waiting] : null
+  // A direct call runs as a stand-in profile, which keeps its agent's mark.
+  const face = useSavedFace(call.profile.id)
   const open = async () => {
     setOpening(true)
     try { await openAgentCall(call) } finally { setOpening(false) }
@@ -38,7 +41,7 @@ function DelegationRow({ call, online, reducedMotion }: { call: AgentCall; onlin
       disabled={opening || (!online && !starting)}
       onPress={() => { tap(); if (starting) setDetails(true); else void open() }}
       style={({ pressed }) => [styles.member, { backgroundColor: pressed ? theme.raised : 'transparent' }]}>
-      <AgentAvatar agent={call.profile.agent} size={32} />
+      <AgentAvatar agent={call.profile.agent} face={face} size={32} />
       <View style={styles.content}>
         <View style={styles.head}>
           <Text style={[type.secondary, styles.name, { color: theme.text }]} numberOfLines={2}>{call.profile.name}</Text>

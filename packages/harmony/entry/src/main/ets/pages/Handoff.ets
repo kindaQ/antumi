@@ -3,9 +3,11 @@ import { Session } from '../session/session';
 import { Conversation, agentName } from '../model/conversation';
 import { say } from '../model/words';
 import { sessionFor } from '../common/SessionPage';
-import { AgentChips, StartOptionsView, StartPick, loadModels } from '../common/StartOptions';
-import { PALETTE_KEY, Radius, Space, currentColors } from '../common/Theme';
+import { AgentChips, StartOptionsGroup, StartPick, loadModels } from '../common/StartOptions';
+import { PALETTE_KEY, Radius, Space, Type, currentColors } from '../common/Theme';
+import { ActionButton, SectionLabel } from '../common/Ui';
 import { PaletteColors } from '../model/palettes';
+import { confirmTap } from '../platform/Haptics';
 
 @Builder
 export function HandoffBuilder(name: string, param: Object) {
@@ -50,8 +52,11 @@ struct HandoffPage {
   private pickAgent(agent: string): void {
     const pick = new StartPick();
     pick.agent = agent;
+    pick.nativeModes = (this.session?.welcome?.features.indexOf('codebuddy-native-permission-modes') ?? -1) >= 0;
+    pick.nativeDshPresets = (this.session?.welcome?.features.indexOf('dsh-native-permission-presets') ?? -1) >= 0;
     const current = this.conversation();
     pick.provider = current === null ? null : current.modelProvider;
+    pick.from = current === null ? null : current.permissionMode;
     this.pick = pick;
     if (this.session !== null) loadModels(this.session, pick);
   }
@@ -64,11 +69,11 @@ struct HandoffPage {
     const session = this.session;
     const agent = this.pick.agent;
     const current = this.conversation();
-    if (session === null || agent === null) return;
+    if (session === null || agent === null || current === null) return;
+    confirmTap();
     this.busy = true;
     const done = await session.handOff(this.conversationId, {
-      agent: agent, note: this.note.trim(), stopRunning: stopRunning,
-      permissionMode: this.pick.shownMode(current === null ? null : current.permissionMode),
+      agent: agent, note: this.note.trim(), stopRunning: stopRunning, permissionMode: this.pick.shownMode(),
       modelProvider: this.pick.provider, model: this.pick.pickedModel(), effort: this.pick.pickedEffort()
     });
     this.busy = false;
@@ -145,34 +150,27 @@ struct HandoffPage {
             .padding({ left: Space.md, right: Space.md, top: Space.md, bottom: Space.sm })
             .borderRadius(Radius.xl)
             .backgroundColor(this.colors.surface)
-            .border({ width: 1, color: this.colors.border })
+            .border({ width: 0.5, color: this.colors.border })
             Text(say('handoff_hint', agentName(this.conversation()!.agent)))
-              .fontSize(13)
-              .lineHeight(19)
+              .fontSize(Type.rowSub.size)
+              .lineHeight(Type.rowSub.line)
               .fontColor(this.colors.textMuted)
             Column({ space: Space.sm }) {
-              Text($r('app.string.hand_off_to'))
-                .fontSize(13)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.colors.textMuted)
-                .padding({ left: Space.xs })
+              // In a Row: the label's layout weight, made for a row, stretches it down a column.
+              Row() {
+                SectionLabel({ title: say('hand_off_to') })
+              }
+              .width('100%')
               if (this.agentsFailed) {
                 Text($r('app.string.agents_unavailable'))
-                  .fontSize(13)
+                  .fontSize(Type.rowSub.size)
                   .fontColor(this.colors.textMuted)
-                Button($r('app.string.retry'))
-                  .height(46)
-                  .fontSize(15)
-                  .fontWeight(FontWeight.Medium)
-                  .borderRadius(Radius.md)
-                  .backgroundColor(this.colors.raised)
-                  .fontColor(this.colors.text)
-                  .onClick(() => {
-                    this.loadAgents();
-                  })
+                ActionButton({ label: say('retry'), onTap: () => {
+                  this.loadAgents();
+                } })
               } else if (this.agents !== null && this.agents.length === 0) {
                 Text($r('app.string.no_other_agents'))
-                  .fontSize(13)
+                  .fontSize(Type.rowSub.size)
                   .fontColor(this.colors.textMuted)
               }
               AgentChips({ agents: this.agents ?? [], picked: this.pick.agent ?? '', onPick: (agent: string) => this.pickAgent(agent) })
@@ -180,17 +178,17 @@ struct HandoffPage {
             .alignItems(HorizontalAlign.Start)
             .width('100%')
             if (this.pick.agent !== null) {
-              StartOptionsView({ pick: this.pick, session: this.session, preferredMode: this.conversation()!.permissionMode })
+              StartOptionsGroup({ pick: this.pick, session: this.session })
             }
           }
           .alignItems(HorizontalAlign.Start)
-          .padding({ left: Space.lg, right: Space.lg, top: Space.sm, bottom: Space.xxl })
+          .padding({ left: Space.inset, right: Space.inset, top: Space.sm, bottom: Space.xxl })
         }
         .align(Alignment.Top)
         .height('100%')
       }
     }
-    .title($r('app.string.handoff'))
+    .title(this.conversation() !== null && this.conversation()!.title.length > 0 ? { main: say('handoff'), sub: this.conversation()!.title } : say('handoff'))
     .backgroundColor(this.colors.bg)
     .onReady((context: NavDestinationContext) => {
       this.pathStack = context.pathStack;

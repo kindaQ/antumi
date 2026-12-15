@@ -72,6 +72,8 @@ let accepted: string[]
 let acceptFails: boolean
 // What the next delivery fails with, once.
 let delivering: Error | null
+// What the next start fails with, until it is cleared.
+let startFails: Error | null
 // Antumi's latest write of the issue's status.
 let statusWrite: { pending: boolean; key: string; result: string | null } | null
 
@@ -86,6 +88,7 @@ const testDependencies = (): ConstructorParameters<typeof SourceFixService>[1] =
   prepare: async () => { duringPrepare?.(); return { source, snapshot, facts } },
   create: async (_run, context: FixContext, task, link) => tasks.create(task.title, { agent: task.agent, details: task.details, launch: { model: task.model ?? null, effort: task.effort ?? null, modelProvider: task.modelProvider ?? null }, dependsOn: task.dependsOn, source: context.source, sourceSnapshot: context.snapshot, repos: task.repos.map((repo) => ({ path: repo.path, worktreePath: null, branch: null, startRef: repo.startRef ?? null, start: null, reference: repo.reference ?? false })) }, legacy ? { id: link.id, write: link.write } : link),
   start: async (task) => {
+    if (startFails) throw startFails
     started.push(task.id)
     if (task.sourceInvestigationConversationId) {
       if (!task.conversationId) tasks.adoptInvestigation(task.id, task.sourceInvestigationConversationId, null)
@@ -148,7 +151,7 @@ beforeEach(() => {
   report = { text: 'Fixed the redirect.', updatedAt: 3, outcome: 'delivered' }
   events = new SourceRunEvents(path.join(dir, 'core.db'))
   clock = 0; unreadable = false; writesSettled = true; dryRun = false; sharedCounts = false; reopened = []; reopening = true; pullLinks = []; tracked = true; accepted = []; acceptFails = false; statusWrite = null; delivering = null; stoppedTurns = []; session = 'session'; onStop = null; resumed = []; resumeFails = false; starting = false; onResume = null
-  capacity = true; turn = 'running'; receipt = null; revision = 'commit-1'; checks = []; delivered = 0; started = []; sent = []; sequence = []; duringCheck = null; duringPrepare = null
+  capacity = true; turn = 'running'; receipt = null; revision = 'commit-1'; checks = []; delivered = 0; started = []; sent = []; sequence = []; duringCheck = null; duringPrepare = null; startFails = null
   service = make()
 })
 afterEach(async () => { await service.close(); events.close(); db.close(); tasks.close(); rmSync(dir, { recursive: true, force: true }) })
@@ -225,6 +228,17 @@ it('creates the task at once and starts it when its agent has room', async () =>
   expect(store.get(id)).toMatchObject({ taskId: task.id, state: 'preparing' })
   capacity = true; await service.tick()
   expect(started).toEqual([task.id])
+})
+
+it('keeps waiting when the first start meets a route that is still shutting down', async () => {
+  startFails = new Rejection('provider-route-busy')
+  const task = await open()
+  expect(started).toEqual([])
+  expect(store.get(id)).toMatchObject({ state: 'preparing' })
+  startFails = null
+  await service.tick()
+  expect(started).toEqual([task.id])
+  expect(store.get(id)?.state).toBe('working')
 })
 
 it('reserves one task when two proposals arrive together', async () => {
@@ -1103,6 +1117,21 @@ describe('after the handover', () => {
     clock += 5 * 60_000; await tries(3)
     clock += 15 * 60_000; await tries(4)
     expect(store.get(id)).toMatchObject({ state: 'waiting-user', message: '没能把返工交给 Agent：消息还没有送出' })
+  })
+
+  it('waits out a provider route that is still coming down without counting it', async () => {
+    await handedToQa()
+    reopening = new Rejection('provider-route-busy')
+    await issue('Reopened', 'doing')
+    for (let pass = 0; pass < 5; pass++) await service.tick()
+    expect(reopened).toHaveLength(6)
+    expect(store.get(id)).toMatchObject({ state: 'working', reopen: { tries: 0 }, message: '等待执行 Agent 空出位置，再把返工交给它' })
+    // Once the agent is free the rework goes out, on the try it had been waiting on.
+    reopening = true
+    await service.tick()
+    expect(reopened).toHaveLength(7)
+    expect(store.get(id)).toMatchObject({ state: 'working', message: '事项被打回，正在返工' })
+    expect(store.get(id)?.reopen).toBeUndefined()
   })
 
   it('stops a rework whose issue is handed elsewhere as it runs, as any running task', async () => {

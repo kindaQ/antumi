@@ -40,6 +40,8 @@ export function RoutineScreen({ id }: { id: string }) {
   const error = selected ? runError(selected) : null
   const [reload, setReload] = useState(0)
   const [starting, setStarting] = useState(false)
+  const latestStatus = latest ? runStatus(latest) : null
+  const underWay = latestStatus === 'running' || latestStatus === 'starting' || latestStatus === 'awaiting'
 
   // One at a time: the request stays in flight until core answers, either way.
   const start = async () => {
@@ -77,10 +79,13 @@ export function RoutineScreen({ id }: { id: string }) {
   }
   const open = (conversationId: string) => void openRoutineConversation(conversationId)
 
-  return <Screen title={routine?.title ?? t('routines')} onBack={() => pop()}
+  // The bar cuts a long title: it is read in full, wrapping, at the top of the page.
+  return <Screen title={routine ? t('routine') : t('routines')} onBack={() => pop()}
     subtitle={routine ? t(routine.conversationMode === 'reuse' ? 'routineReuseConversation' : 'routineNewConversation') : undefined}>
+    {routine ? <Text style={[type.detailTitle, { color: theme.text }]} selectable>{routine.title}</Text> : null}
+    {/* The page's main action; the computer refuses one while the last run is still going, so it is not offered then. */}
+    {routine && online && runnable ? <Button kind="primary" wide icon={Play} label={t('routineRunOnce')} busy={starting} disabled={underWay} onPress={() => void start()} /> : null}
     {conversation ? <Button icon={MessageSquare} label={t('openConversation')} onPress={() => open(conversation.id)} /> : null}
-    {routine && online && runnable ? <Button icon={Play} label={t('routineRunOnce')} busy={starting} onPress={() => void start()} /> : null}
     {!routine && online ? <Muted>{t('routineUnavailable')}</Muted> : null}
     {routine && request && !shown ? <Muted>{t('routineLoadingRuns')}</Muted> : null}
     {shown?.runs === null ? <>

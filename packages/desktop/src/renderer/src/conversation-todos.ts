@@ -13,6 +13,10 @@ export function receiveTodos(conversationId: string, groups: readonly TodoGroup[
   useTodoStore.setState({ [conversationId]: groups })
 }
 
+export function getAllTodos(): Readonly<Record<string, readonly TodoGroup[]>> {
+  return useTodoStore.getState()
+}
+
 // Where core keeps to-dos and the user has not turned them off (ChatSettings.userTodos).
 export function useTodosShown(): boolean {
   return useCore((s) => (s.rpc?.features.includes('conversation-todos') ?? false) && s.chatSettings?.userTodos !== false)

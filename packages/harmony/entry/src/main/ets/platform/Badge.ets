@@ -1,7 +1,7 @@
 import { notificationManager } from '@kit.NotificationKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { Session } from '../session/session';
-import { waitingCount } from '../model/conversation';
+import { waitingCount } from '../model/listed-conversations';
 
 // The number on the app's icon: how many conversations wait on the user, as the list's first
 // section. While the app is open it follows the list; once it is closed, each push from the
@@ -23,7 +23,7 @@ function show(count: number): void {
 export function followBadge(session: Session): void {
   const follow = (): void => {
     if (session.status !== 'online' && session.computers.length > 0) return;
-    show(session.computers.length === 0 ? 0 : waitingCount(session.conversations.values()));
+    show(session.computers.length === 0 ? 0 : waitingCount(session.conversations.values(), session.tasks));
   };
   session.subscribe(follow);
   follow();

@@ -8,6 +8,9 @@ export function isLiteralSlashPrompt(text: string, references?: readonly ChatRef
   return hasLeadingChatReference(text, references) || parseQuotes(text).quotes.length > 0
 }
 
+// The message ref survives queueing, retries and replay, even when the reply and send are far apart.
+export const QUESTION_REPLY_PREFIX = 'question-reply:'
+
 // What happened in a chat stage, in order: a frame from the agent or to it, a note Antumi made,
 // the process ending. A stage's log holds these, and replaying them rebuilds the stage.
 export type ChatRecord =
@@ -130,13 +133,15 @@ export type ChatStageOptions = {
   // The user's Obsidian vault, for a driver that gives roots over its protocol: writable only
   // where the stage may edit (write is false otherwise).
   knowledgeBase?: KnowledgeBase
+  // The skills bundle of its start (AgentLaunch.skills), for a driver that gives it over its protocol.
+  skills?: { dir: string }
   // The stage runs on a third-party model provider: its models, named as this agent takes them,
   // are the ones it offers in place of the agent's own, and what the agent reports it cost (at the
   // official list price) is not kept.
   providerModels?: readonly ChatModel[]
 }
 
-export type ChatPreferences = { permissionMode?: string; model?: string; effort?: string }
+export type ChatPreferences = { permissionMode?: string; model?: string; effort?: string; serviceTier?: string }
 
 // What a frame means to the turn Antumi watches: going out, the prompt that starts one, a session
 // being opened, or a cancel; coming in, a frame that belongs to it.
@@ -175,6 +180,8 @@ export interface ChatDriver {
   supportsImageInput?(): boolean
   canSteer(): boolean
   respond(requestId: string, answer: ChatAnswer): unknown[]
+  // Dialogs the agent expires itself, so the host can close and log them at the same deadline.
+  requestDeadlines?(): { requestId: string; at: number }[]
   // A question the agent asked in passing, which nothing waits on: answered by a message rather
   // than through respond(). The text to send (null: put aside, nothing sent), or undefined when
   // the request is not one of those.

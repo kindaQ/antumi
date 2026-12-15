@@ -1,6 +1,6 @@
 import type { PullRequestCheck, PullRequestComment, PullRequestFailure, PullRequestMergeMethod, PullRequestProblem, PullRequestRepo, PullRequestReview } from '@antumi/protocol'
 
-// What PullRequestService needs of a host (GitHub, GitLab): each client keeps its own credentials,
+// What PullRequestService needs of a host (GitHub, GitLab, CNB): each client keeps its own credentials,
 // talks only to its own API, and answers in these terms.
 
 // What a host refused or failed, in terms every client can explain.

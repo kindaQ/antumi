@@ -1036,6 +1036,92 @@ describe('ClaudeStream background tasks, as recorded', () => {
   })
 })
 
+describe('ClaudeStream a background subagent’s approval', () => {
+  const at = 1_790_000_000_000
+  const started = () => {
+    const driver = new ClaudeStream('stage-1', OPTIONS)
+    driver.apply({ dir: 'out', at, frame: driver.due()[0] })
+    driver.apply({ dir: 'in', at, frame: { type: 'control_response', response: { subtype: 'success', request_id: 'antumi-init' } } })
+    const [settings] = driver.due()
+    driver.apply({ dir: 'out', at, frame: settings })
+    driver.apply({ dir: 'out', at, frame: driver.send('go').wire, ref: 'ref-1' })
+    driver.apply({ dir: 'in', at, frame: { type: 'assistant', parent_tool_use_id: null, message: { id: 'm1', content: [{ type: 'tool_use', id: 'A1', name: 'Agent', input: { subagent_type: 'Explore', description: 'Look', prompt: 'p', run_in_background: true } }] } } })
+    driver.apply({ dir: 'in', at, frame: { type: 'system', subtype: 'task_started', task_id: 'T1', tool_use_id: 'A1', task_type: 'local_agent', is_backgrounded: true } })
+    return driver
+  }
+  const ask = (requestId: string, agentId: string | null, toolUseId = 'toolu_inner') => ({
+    type: 'control_request',
+    request_id: requestId,
+    request: {
+      subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'ls' }, tool_use_id: toolUseId,
+      ...(agentId ? { agent_id: agentId } : {})
+    }
+  })
+  const endTurn = (driver: ClaudeStream, ref: string) => {
+    driver.apply({ dir: 'out', at, frame: driver.send('next').wire, ref })
+    driver.apply({ dir: 'in', at, frame: { type: 'result', subtype: 'success', is_error: false, duration_ms: 10 } })
+  }
+  const mainAsk = 'a:main-1'
+  const subAsk = 'a:sub-1'
+
+  it('waits on the user after the turn ends, and keeps waiting through later turns', () => {
+    const driver = started()
+    driver.apply({ dir: 'in', at, frame: { type: 'result', subtype: 'success', is_error: false, duration_ms: 10 } })
+    expect(driver.activity()).toBe('running')
+    driver.apply({ dir: 'in', at, frame: ask('sub-1', 'T1') })
+    expect(driver.activity()).toBe('awaiting')
+    // With no turn under way, a new message starts one instead of waiting behind the request.
+    expect(driver.betweenTurns()).toBe(true)
+    expect(driver.items.get(subAsk)).toMatchObject({ resolution: null })
+    endTurn(driver, 'ref-2')
+    expect(driver.items.get(subAsk)).toMatchObject({ resolution: null })
+    expect(driver.activity()).toBe('awaiting')
+    // The answer still finds the request the CLI keeps waiting on.
+    expect(driver.respond('sub-1', { decision: 'allow' })).toHaveLength(1)
+  })
+
+  it('still ends the main thread’s own requests with its turn', () => {
+    const driver = started()
+    driver.apply({ dir: 'in', at, frame: ask('main-1', null, 'A2') })
+    driver.apply({ dir: 'in', at, frame: { type: 'result', subtype: 'success', is_error: false, duration_ms: 10 } })
+    expect(driver.items.get(mainAsk)).toMatchObject({ resolution: 'cancelled' })
+    expect(() => driver.respond('main-1', { decision: 'allow' })).toThrow(expect.objectContaining({ reason: 'chat-request-gone' }))
+  })
+
+  it('stops the turn without denying a request the background work still waits on', () => {
+    const driver = started()
+    driver.apply({ dir: 'in', at, frame: ask('sub-1', 'T1') })
+    driver.apply({ dir: 'in', at, frame: ask('main-1', null, 'A2') })
+    const frames = driver.interrupt()
+    const answered = frames.flatMap((frame) => {
+      if (typeof frame !== 'object' || frame === null || !('response' in frame)) return []
+      const { response } = frame
+      if (typeof response !== 'object' || response === null || !('request_id' in response) || typeof response.request_id !== 'string') return []
+      return [response.request_id]
+    })
+    expect(answered).toEqual(['main-1'])
+    frames.forEach((frame) => driver.apply({ dir: 'out', at, frame }))
+    expect(driver.items.get(subAsk)).toMatchObject({ resolution: null })
+  })
+
+  it('ends a foreground subagent’s request with the turn', () => {
+    const driver = started()
+    driver.apply({ dir: 'in', at, frame: ask('fg-1', 'agent-in-the-turn', 'A3') })
+    driver.apply({ dir: 'in', at, frame: { type: 'result', subtype: 'error_during_execution', is_error: true, duration_ms: 10 } })
+    expect(driver.items.get('a:fg-1')).toMatchObject({ resolution: 'cancelled' })
+    expect(driver.activity()).not.toBe('awaiting')
+  })
+
+  it('ends a background subagent’s request when its work ends', () => {
+    const driver = started()
+    driver.apply({ dir: 'in', at, frame: { type: 'result', subtype: 'success', is_error: false, duration_ms: 10 } })
+    driver.apply({ dir: 'in', at, frame: ask('sub-1', 'T1') })
+    driver.apply({ dir: 'in', at, frame: { type: 'system', subtype: 'task_notification', task_id: 'T1', tool_use_id: 'A1', status: 'stopped', summary: 'Look' } })
+    expect(driver.items.get(subAsk)).toMatchObject({ resolution: 'cancelled' })
+    expect(driver.activity()).toBe('idle')
+  })
+})
+
 describe('ClaudeStream step_progress checklist', () => {
   it('updates a multi-step checklist in place without tool cards, replays identically, and leaves simple turns clean', () => {
     const live = new ClaudeStream('stage-1', OPTIONS)

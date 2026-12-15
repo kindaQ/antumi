@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { boardColumns, DONE_SHOWN } from './task-board'
+import { boardTasks, DONE_SHOWN } from './task-board'
 import { dependencyLines, type DependencyCard } from './task-dependencies'
 import { Task } from '@antumi/protocol'
 
@@ -55,7 +55,7 @@ describe('task dependency lines', () => {
     const makeTask = (id: string, updatedAt: number) => Task.parse({ id, title: id, details: '', status: 'done', repos: [], dependsOn: [], agent: null, createdAt: 0, updatedAt })
     const tasks = Array.from({ length: DONE_SHOWN + 1 }, (_, index) => makeTask(`done${index}`, index))
     tasks.push({ ...makeTask('next', 20), status: 'pending', dependsOn: ['done0'] })
-    const visible = (allDone: boolean) => boardColumns(tasks, { query: '', project: null, agent: null }, 'recent', { abandoned: false, allDone }).flatMap((column) => column.tasks)
+    const visible = (allDone: boolean) => boardTasks(tasks, { query: '', project: null, agent: null }, 'recent', { abandoned: false, allDone }).columns.flatMap((column) => column.tasks)
     const measure = (shown: readonly Task[]) => new Map(shown.map((task) => [task.id, card(task.status === 'done' ? 3 : 0)]))
     expect(dependencyLines(visible(false), measure(visible(false)), 520)).toEqual([])
     expect(dependencyLines(visible(true), measure(visible(true)), 520)).toHaveLength(1)

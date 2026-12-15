@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { DSH_CONFIG_ENV, DSH_PROVIDER_KEY_ENV, DshRuntimeConfig, DshMode } from '@antumi/protocol'
+import { DSH_CONFIG_ENV, DSH_PROVIDER_KEY_ENV, DshRuntimeConfig, DshMode, restorePermissionMode } from '@antumi/protocol'
 import { antumiReadTools, type AgentCommand } from '../../agent-command'
 import type { AgentLaunch } from '../agent-adapter'
 import { PROVIDER_MARK_ENV, providerChatModels, type ProviderLaunch } from '../../provider-launch'
@@ -29,13 +29,15 @@ export function dshProvider(provider: ProviderLaunch): Record<string, unknown> {
 }
 
 export function dshRuntimeConfig(launch: AgentLaunch): DshRuntimeConfig {
-  const lock = launch.planOnly ? 'plan' : launch.readOnly ? 'readOnly' : null
-  const wanted = DshMode.safeParse(launch.preferred?.permissionMode)
-  const mode = lock ?? (wanted.success && (wanted.data !== 'bypass' || launch.allowBypass) ? wanted.data : 'ask')
+  const lock = launch.planOnly ? 'plan' : launch.readOnly ? 'read-only' : null
+  const wanted = DshMode.safeParse(restorePermissionMode('dsh', launch.preferred?.permissionMode ?? 'workspace-write'))
+  const noEdit = [...(launch.planOnly?.dirs ?? launch.readOnly?.dirs ?? []), ...(launch.references ?? []), ...(launch.knowledgeBase && !launch.knowledgeBase.write ? [launch.knowledgeBase.path] : [])]
+  const allowBypass = Boolean(launch.allowBypass) && !lock && !noEdit.length
+  const preferred = (wanted.data === 'danger-full-access' || wanted.data === 'auto') && !allowBypass ? 'workspace-write' : wanted.data
   return {
-    mode, lock, allowBypass: Boolean(launch.allowBypass) && !lock,
+    mode: lock ?? preferred ?? 'workspace-write', lock, allowBypass,
     workDirs: [...launch.extraProjects, ...(launch.knowledgeBase?.write ? [launch.knowledgeBase.path] : [])],
-    noEdit: [...(launch.planOnly?.dirs ?? launch.readOnly?.dirs ?? []), ...(launch.references ?? []), ...(launch.knowledgeBase && !launch.knowledgeBase.write ? [launch.knowledgeBase.path] : [])],
+    noEdit,
     readTools: antumiReadTools(launch.todos !== false).map((tool) => `mcp__antumi__${tool}`),
     skills: launch.skills ? [path.join(launch.skills.dir, '.agents', 'skills')] : [],
     ...(launch.provider ? { initialModel: { provider: providerName(launch.provider), model: launch.provider.defaultModel } } : {})

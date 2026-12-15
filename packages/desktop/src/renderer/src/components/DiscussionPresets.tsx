@@ -9,6 +9,7 @@ import {
   type DiscussionFormat,
   type DiscussionPreset
 } from '@antumi/protocol'
+import { discussionModeBlocked } from '../discussion-member-mode'
 import { discussionPresetCopySeed } from '../configuration-copy'
 import { askConfirm } from '../confirm-dialog'
 import {
@@ -16,12 +17,13 @@ import {
   openDiscussionDraftPreset,
   useCore,
   useDiscussionFormatsSupported,
+  useDiscussionFreeSupported,
   useDiscussionModelProvidersSupported,
   useDiscussionProfilesSupported,
   useDiscussionRequirementsSupported
 } from '../core-store'
 import { timeAgo } from '../conversation-state'
-import { defaultRounds, DISCUSSION_FORMATS } from '../discussion-formats'
+import { availableFormats, defaultRounds, DISCUSSION_FORMATS } from '../discussion-formats'
 import { debateStances } from '../discussion-requirements'
 import {
   defaultMemberName,
@@ -116,7 +118,8 @@ export function PresetEditor({
   const requirementsSupported = useDiscussionRequirementsSupported()
   const profilesSupported = useDiscussionProfilesSupported()
   const profiles = useCore((state) => state.agentProfiles)
-  const available: readonly DiscussionFormat[] = formatsSupported ? ['roundtable', 'review', 'research'] : ['roundtable']
+  const freeSupported = useDiscussionFreeSupported()
+  const available = availableFormats({ formats: formatsSupported, free: freeSupported })
 
   const baseline = preset ?? seed
   const initialDraft = baseline
@@ -235,6 +238,12 @@ export function PresetEditor({
       nameInput.current?.focus()
       return
     }
+    const blockedMode = joining.findIndex((member) => discussionModeBlocked(member.agent, member.permissionMode))
+    if (blockedMode >= 0) {
+      setServerError(false)
+      setError(t('DiscussionDraft.memberPermissionBlocked', { name: names[blockedMode] ?? '' }))
+      return
+    }
     const parsed = DiscussionPresetFields.safeParse({
       name: parsedName.data,
       description: description.trim(),
@@ -346,7 +355,7 @@ export function PresetEditor({
               order={{ count: members.length, onMove: (to) => moveMember(index, to) }}
               onChange={(next) => updateMember(index, next)}
               onRemove={() => removeMember(index)}
-              onChair={() => setChair(index)}
+              onChair={format === 'free' ? undefined : () => setChair(index)}
             />
           ))}
         </ul>

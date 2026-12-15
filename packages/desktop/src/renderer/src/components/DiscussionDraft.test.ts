@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { StateCreator } from 'zustand'
-import { Discussion, DiscussionPreset, createRpcClient, type RpcConnection } from '@antumi/protocol'
+import { Discussion, DiscussionPreset, MAX_DISCUSSION_TEXT, createRpcClient, type RpcConnection } from '@antumi/protocol'
 import { openConversationDraft, openDiscussionDraftPreset, useCore } from '../core-store'
 import { setLocale } from '../i18n'
 import { DEFAULT_PREFERENCES, usePreferences } from '../preferences'
@@ -60,6 +60,33 @@ beforeEach(() => {
   setLocale('zh-CN')
 })
 
+describe('DiscussionDraft topic length', () => {
+  it.each([true, false])('keeps an oversized carried topic and blocks starting (attachments supported: %s)', (supported) => {
+    const text = '文'.repeat(MAX_DISCUSSION_TEXT + 1)
+    useCore.setState({
+      rpc: connection(supported ? ['discussion-attachments'] : []),
+      conversationDraftCarry: { text, projects: [], agent: null, model: null }
+    })
+
+    const html = renderToStaticMarkup(createElement(DiscussionDraft, { from: null, preset }))
+    expect(html).toContain(text)
+    expect(html).toContain('主题最多 20,000 字符')
+    expect(html).toContain('aria-invalid="true"')
+    expect(html).toMatch(/class="button primary discussion-draft-start"[^>]* disabled=""/)
+    expect(html.includes('全文转为附件')).toBe(supported)
+  })
+
+  it('allows starting at the protocol limit after trimming', () => {
+    useCore.setState({
+      conversationDraftCarry: { text: ` ${'文'.repeat(MAX_DISCUSSION_TEXT)}\n`, projects: [], agent: null, model: null }
+    })
+
+    const html = renderToStaticMarkup(createElement(DiscussionDraft, { from: null, preset }))
+    expect(html).not.toContain('aria-invalid')
+    expect(html).not.toMatch(/class="button primary discussion-draft-start"[^>]* disabled=""/)
+  })
+})
+
 describe('DiscussionDraft preset selection and prefill', () => {
   it('shows saved preset selector and manage link when supported, and prefills members/format without touching saved presets or topic/projects', () => {
     useCore.setState({
@@ -76,7 +103,14 @@ describe('DiscussionDraft preset selection and prefill', () => {
     expect(html).toContain('Security')
     expect(html).toContain('Check security boundaries')
     expect(html).toContain('Architect')
-    expect(html).toContain('最多修订 4 次 · 匿名互评 · 自定义讨论要求')
+    expect(html).toContain('最多修订 4 次')
+    expect(html).toContain('匿名互评：开')
+    expect(html).toContain('讨论要求：自定义')
+    // The preset's author is its second member, the first reviews; the flow draws the same.
+    expect(html).toMatch(/Security<\/span><span class="discussion-draft-badge">评审</)
+    expect(html).toMatch(/Architect<\/span><span class="discussion-draft-badge" data-lead="true">作者</)
+    expect(html).toContain('设为作者')
+    expect(html).toContain('修订，最多 4 次')
     expect(html).toContain('检查这次 PR 的状态迁移')
     expect(html).toContain('antumi')
     expect(send).not.toHaveBeenCalled()
@@ -206,8 +240,8 @@ describe('DiscussionDraft preset selection and prefill', () => {
     })
     useCore.setState({ discussionPresets: [casedPreset] })
     const html = renderToStaticMarkup(createElement(DiscussionDraft, { from: null, preset: casedPreset }))
-    expect(html).toContain('value="Reviewer"')
-    expect(html).toContain('value="reviewer"')
+    expect(html).toContain('discussion-draft-card-label">Reviewer<')
+    expect(html).toContain('discussion-draft-card-label">reviewer<')
     expect(html).not.toContain('discussion-draft-error')
   })
 
@@ -222,8 +256,56 @@ describe('DiscussionDraft preset selection and prefill', () => {
     })
 
     const html = renderToStaticMarkup(createElement(DiscussionDraft, { from: null, preset: sameNamePreset }))
-    expect(html.match(/value="Reviewer"/g)).toHaveLength(2)
+    expect(html.match(/discussion-draft-card-label">Reviewer</g)).toHaveLength(2)
     expect(html).toContain('有两个成员都叫「Reviewer」')
     expect(html).toMatch(/class="button primary discussion-draft-start"[^>]* disabled=""/)
+  })
+
+  it('shows the formats as cards and draws a free chat with no chair to set', () => {
+    useCore.setState({
+      rpc: connection(['discussion-formats', 'discussion-free']),
+      conversationDraftCarry: { text: '随便聊聊', projects: [], agent: 'claude', model: null, format: 'free' }
+    })
+    const html = renderToStaticMarkup(createElement(DiscussionDraft, { from: null, preset: null }))
+    expect(html).toContain('role="radiogroup"')
+    expect(html).toMatch(/role="radio" aria-checked="true"[^>]*>.*?自由模式/)
+    expect(html).toContain('随机顺序依次回答，没话说可跳过')
+    expect(html).not.toContain('discussion-draft-badge')
+    expect(html).not.toContain('设为主持')
+    expect(html).not.toContain('最多 3 轮')
+    expect(html).toContain('开始群聊')
+  })
+
+  it('tags the chair of a round table carried over from another group chat', () => {
+    const history = Discussion.parse({
+      id: id(5),
+      title: '缓存放哪',
+      topic: '缓存放 core 还是 desktop？',
+      projectPaths: [],
+      members: [
+        { id: id(51), agent: 'claude', model: null, effort: null, conversationId: id(61), name: 'A', role: '' },
+        { id: id(52), agent: 'codex', model: null, effort: null, conversationId: id(62), name: 'B', role: '' }
+      ],
+      chairId: id(52),
+      format: 'roundtable',
+      maxRounds: 2,
+      anonymous: false,
+      state: 'done',
+      step: null,
+      round: 2,
+      lastRound: 2,
+      pinnedAt: null,
+      archivedAt: null,
+      createdAt: 1,
+      updatedAt: 1
+    })
+    useCore.setState({ rpc: connection(['discussion-formats']) })
+    const html = renderToStaticMarkup(createElement(DiscussionDraft, { from: history }))
+    expect(html).toMatch(/>B<\/span><span class="discussion-draft-badge" data-lead="true">主持</)
+    expect(html.match(/discussion-draft-badge/g)).toHaveLength(1)
+    expect(html.match(/设为主持/g)).toHaveLength(1)
+    expect(html).toContain('互相回应 ×1 轮')
+    expect(html).toContain('最多 2 轮')
+    expect(html).toContain('匿名互评：关')
   })
 })

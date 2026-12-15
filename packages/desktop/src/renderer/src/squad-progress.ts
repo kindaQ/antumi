@@ -34,7 +34,7 @@ export function workHeadline(text: string): string {
 // after the work began.
 function fromConversation(conversation: Conversation | undefined): { state: MemberState; detail: string | null } | null {
   const turn = conversation?.chat?.turn
-  if (turn === 'awaiting') return { state: 'awaiting', detail: conversation?.chat?.request?.title || null }
+  if (turn === 'awaiting' || (turn === 'idle' && conversation?.chat?.request)) return { state: 'awaiting', detail: conversation?.chat?.request?.title || null }
   if (turn === 'running') return { state: 'running', detail: doingText(conversation?.chat?.doing) }
   return null
 }

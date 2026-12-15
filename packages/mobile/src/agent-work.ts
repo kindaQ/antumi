@@ -1,6 +1,9 @@
 import type { AgentWork, Conversation } from '@antumi/protocol'
 import { strings } from './i18n'
 
+type WorkTask = AgentWork['tasks'][number]
+type WorkThread = NonNullable<AgentWork['threads']>[number]
+type WorkCall = AgentWork['calls'][number]
 type WorkRun = AgentWork['runs'][number]
 type HandedOut = NonNullable<AgentWork['handedOut']>[number]
 
@@ -15,6 +18,47 @@ export function workGroups(work: AgentWork) {
     runs: work.runs,
     handedOut: work.handedOut ?? [],
     done: work.tasks.filter((task) => task.status === 'done')
+  }
+}
+
+// Whether a piece of work waits on the user or is under way; null when it does neither.
+export type WorkActive = 'waiting' | 'running' | null
+
+export type WorkEntry =
+  | { kind: 'task'; item: WorkTask; active: WorkActive }
+  | { kind: 'thread'; item: WorkThread; active: WorkActive }
+  | { kind: 'call'; item: WorkCall; active: WorkActive }
+  | { kind: 'handedOut'; item: HandedOut; active: WorkActive }
+  | { kind: 'run'; item: WorkRun; active: WorkActive }
+
+function taskActive(task: WorkTask): WorkActive {
+  return task.awaitingInput || task.status === 'review' ? 'waiting' : task.status === 'running' ? 'running' : null
+}
+
+function callActive(call: WorkCall): WorkActive {
+  return call.state === 'awaiting' ? 'waiting' : call.state === 'queued' || call.state === 'starting' || call.state === 'running' ? 'running' : null
+}
+
+function runActive(run: WorkRun): WorkActive {
+  return workRunWaits(run) ? 'waiting' : run.status === 'started' && run.outcome === null ? 'running' : null
+}
+
+// The same groups for the phone's agent page: what waits on the user, then what is under way,
+// pulled up into one list; the rest stays in its own group.
+export function workSections(work: AgentWork) {
+  const groups = workGroups(work)
+  const entries: WorkEntry[] = [
+    ...groups.open.map((item) => ({ kind: 'task' as const, item, active: taskActive(item) })),
+    ...groups.threads.map((item) => ({ kind: 'thread' as const, item, active: item.awaiting ? 'waiting' as const : item.working ? 'running' as const : null })),
+    ...groups.calls.map((item) => ({ kind: 'call' as const, item, active: callActive(item) })),
+    ...groups.handedOut.map((item) => ({ kind: 'handedOut' as const, item, active: workHandedOutWaits(item) ? 'waiting' as const : item.waits === 'running' ? 'running' as const : null })),
+    ...groups.runs.map((item) => ({ kind: 'run' as const, item, active: runActive(item) }))
+  ]
+  const rest = (kind: WorkEntry['kind']) => entries.filter((entry) => entry.kind === kind && entry.active === null)
+  return {
+    onHands: [...entries.filter((entry) => entry.active === 'waiting'), ...entries.filter((entry) => entry.active === 'running')],
+    tasks: rest('task'), threads: rest('thread'), calls: rest('call'), handedOut: rest('handedOut'), runs: rest('run'),
+    done: groups.done
   }
 }
 

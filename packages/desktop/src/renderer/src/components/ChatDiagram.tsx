@@ -64,15 +64,16 @@ function draw(source: string): Promise<Drawn> {
 // A mermaid block in a reply or a plan, drawn; its source is a click away, and is what it copies.
 // One the diagram's syntax defeats stays as its source, saying why.
 export function ChatDiagram({ source, code }: { source: string; code: ReactNode }) {
-  const [result, setResult] = useState<Drawn | null>(null)
+  const [rendered, setRendered] = useState<{ source: string; result: Drawn } | null>(null)
   const [showSource, setShowSource] = useState(false)
   const [theme, setTheme] = useState(0)
   useEffect(() => onThemeChange(() => setTheme((n) => n + 1)), [])
   useEffect(() => {
     let live = true
-    void draw(source).then((next) => { if (live) setResult(next) })
+    void draw(source).then((result) => { if (live) setRendered({ source, result }) })
     return () => { live = false }
   }, [source, theme])
+  const result = rendered?.source === source ? rendered.result : null
   const failed = result !== null && 'error' in result
   return (
     <div className="chat-code chat-diagram">
@@ -82,7 +83,7 @@ export function ChatDiagram({ source, code }: { source: string; code: ReactNode 
           {result && !failed && (
             <button type="button" className="chat-diagram-toggle" onClick={() => setShowSource(!showSource)}>{showSource ? t('ChatDiagram.viewImage') : t('ChatDiagram.viewSource')}</button>
           )}
-          <CopyButton text={source.replace(/\n$/, '')} label={t('ChatContextMenu.copyCode')} />
+          <CopyButton text={source} label={t('ChatContextMenu.copyCode')} />
         </span>
       </div>
       {result && 'svg' in result && !showSource

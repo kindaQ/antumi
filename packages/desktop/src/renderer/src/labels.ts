@@ -66,9 +66,17 @@ const GITLAB_FAILURE_TEXT: Record<PullRequestFailure, string> = localized(() => 
   'request-failed': t('PullRequest.problem.requestFailedGitlab')
 }))
 
+const CNB_FAILURE_TEXT: Record<PullRequestFailure, string> = localized(() => ({
+  'auth-failed': t('PullRequest.problem.authFailedCnb'),
+  forbidden: t('PullRequest.problem.forbiddenCnb'),
+  'not-found': t('PullRequest.problem.notFoundCnb'),
+  'rate-limited': t('PullRequest.problem.rateLimitedCnb'),
+  'request-failed': t('PullRequest.problem.requestFailedCnb')
+}))
+
 // The host's own words say what it refused; what the network did stands on its own.
 export function pullRequestProblemText(problem: PullRequestProblem, host?: PullRequestHostKind): string {
-  const text = (host === 'gitlab' ? GITLAB_FAILURE_TEXT : PULL_REQUEST_FAILURE_TEXT)[problem.code]
+  const text = (host === 'cnb' ? CNB_FAILURE_TEXT : host === 'gitlab' ? GITLAB_FAILURE_TEXT : PULL_REQUEST_FAILURE_TEXT)[problem.code]
   return problem.code === 'forbidden' || problem.code === 'request-failed' ? `${text}（${problem.message}）` : text
 }
 
@@ -85,10 +93,12 @@ const PULL_REQUEST_BLOCKER_TEXT: Record<Exclude<PullRequestBlocker, 'base-missin
 // Why the branch cannot have a pull request opened, or what is done instead: a start branch
 // missing from the remote names the default branch taken in its place. gitlab: core opens merge
 // requests on GitLab too (pull-requests-gitlab), so "not on GitHub" is not the whole of it.
-export function pullRequestBlockerText(eligibility: Pick<PullRequestEligibility, 'blocker' | 'base' | 'baseFallback'> & Partial<Pick<PullRequestEligibility, 'repo'>>, { gitlab = false }: { gitlab?: boolean } = {}): string {
+export function pullRequestBlockerText(eligibility: Pick<PullRequestEligibility, 'blocker' | 'base' | 'baseFallback'> & Partial<Pick<PullRequestEligibility, 'repo'>>, { gitlab = false, cnb = false }: { gitlab?: boolean; cnb?: boolean } = {}): string {
   if (eligibility.blocker === null) return ''
   if (eligibility.blocker === 'base-missing') return t('PullRequest.blocker.baseMissing', { base: eligibility.base ?? '', fallback: eligibility.baseFallback ?? '' })
   const onGitLab = eligibility.repo?.host === 'gitlab'
+  if (eligibility.blocker === 'not-github' && cnb) return t('PullRequest.blocker.notHostedCnb')
+  if (eligibility.blocker === 'auth' && eligibility.repo?.host === 'cnb') return t('PullRequest.blocker.authCnb')
   if (eligibility.blocker === 'not-github' && gitlab) return t('PullRequest.blocker.notHosted')
   if (eligibility.blocker === 'auth' && onGitLab) return t('PullRequest.blocker.authGitlab')
   if (eligibility.blocker === 'existing-pr' && onGitLab) return t('PullRequest.blocker.existingMr')
@@ -96,9 +106,13 @@ export function pullRequestBlockerText(eligibility: Pick<PullRequestEligibility,
 }
 
 const REASON_TEXT: Record<string, string> = localized(() => ({
+  'chat-catalog-empty': t('labels.chatCatalogEmpty'),
+  'dsh-catalog-empty': t('labels.dshCatalogEmpty'),
+  'dsh-catalog-no-api-key': t('labels.dshCatalogNoApiKey'),
   'dsh-cli-missing': t('Readiness.missing'),
   'dsh-standalone-cli-required': t('environmentText.standaloneCliRequired'),
   'dsh-version-probe-failed': t('Readiness.probe-failed'),
+  'dsh-pnpm-store-mismatch': t('labels.dshPnpmStoreMismatch'),
   'dsh-runtime-install-failed': t('labels.dshRuntimeInstallFailed'),
   'dsh-runtime-missing': t('labels.dshRuntimeMissing'),
   'squad-read-only-unsupported': t('squad.readOnlyUnsupported'),
@@ -120,6 +134,7 @@ const REASON_TEXT: Record<string, string> = localized(() => ({
   ...Object.fromEntries(Object.entries(SOURCE_FAILURE_TEXT).map(([code, text]) => [`source-${code}`, text])),
   ...Object.fromEntries(Object.entries(PULL_REQUEST_FAILURE_TEXT).map(([code, text]) => [`pull-request-${code}`, text])),
   ...Object.fromEntries(Object.entries(PULL_REQUEST_BLOCKER_TEXT).map(([code, text]) => [`pull-request-${code}`, text])),
+  'pull-request-draft-unsupported': t('PullRequest.draftUnsupportedCnb'),
   'pull-request-not-github': t('PullRequest.blocker.notHosted'),
   'pull-request-base-missing': t('PullRequest.blocker.baseMissingShort'),
   'pull-requests-unavailable': t('PullRequest.unavailable'),
@@ -159,6 +174,7 @@ const REASON_TEXT: Record<string, string> = localized(() => ({
   'task-active': t('labels.taskIsNotCompletedOrCancelled'),
   'conversation-open': t('labels.conversationInUseArchiveOrDeleteBeforeCleaning'),
   'delegation-open': t('labels.delegationOpen'),
+  'delegation-running': t('labels.delegationRunning'),
   'delegation-dirty': t('labels.delegationDirty'),
   'delegation-worktree-unavailable': t('labels.delegationWorktreeUnavailable'),
   'worktree-root-unsupported': t('labels.worktreeRootUnsupported'),
@@ -230,6 +246,8 @@ const REASON_TEXT: Record<string, string> = localized(() => ({
   'coding-rule-native-not-found': t('labels.codingRuleNativeNotFound'),
   'coding-rule-native-too-large': t('labels.codingRuleNativeTooLarge'),
   'skills-invalid-url': t('labels.onlyHttpsGitRepositoryUrlsAreAccepted'),
+  'skills-invalid-folder': t('SkillsSettingsSection.invalidFolder'),
+  'skills-folder-unreadable': t('SkillsSettingsSection.folderUnreadable'),
   'skills-already-installed': t('labels.thisRepositoryIsAlreadyInstalled'),
   'cc-switch-not-found': t('CcSwitchImport.notFound'),
   'cc-switch-read-failed': t('CcSwitchImport.readFailed'),
@@ -252,6 +270,8 @@ const REASON_TEXT: Record<string, string> = localized(() => ({
   'mcp-import-unsupported': t('labels.thisServerCannotBeImported'),
   'chat-starting': t('labels.agentIsStillStartingWaitBeforeSending'),
   'chat-busy': t('labels.agentIsStillProcessingThePreviousMessage'),
+  // The old gateway holds the last provider's key until it exits, so a switch waits for it.
+  'provider-route-busy': t('labels.previousProviderGatewayStillRunning'),
   'chat-image-too-large': t('labels.claudeCodeAcceptsImagesUpTo5mb'),
   'chat-idle': t('labels.noTurnIsCurrentlyRunning'),
   'chat-request-gone': t('labels.thisRequestIsNoLongerAwaitingAnAnswer'),
@@ -378,6 +398,11 @@ const REASON_WITH_DETAIL: Record<string, string> = localized(() => ({
   'worktree-root-in-git': t('labels.worktreeRootInGit'),
   'worktree-root-unwritable': t('labels.worktreeRootUnwritable'),
   'chat-start-failed': t('labels.agentCouldNotStartInChatMode'),
+  // What the agent printed, cut to a line; the rest is under 查看详情.
+  'chat-catalog-exited': t('labels.chatCatalogExited'),
+  'chat-catalog-failed': t('labels.chatCatalogFailed'),
+  'chat-catalog-spawn-failed': t('labels.chatCatalogSpawnFailed'),
+  'chat-catalog-timeout': t('labels.chatCatalogTimeout'),
   'cli-version-unreadable': t('labels.cliVersionUnreadable'),
   'chat-session-lost': t('labels.agentSOriginalSessionNoLongerExists'),
   'branch-switch-busy': t('labels.failedToSwitchBranch'),

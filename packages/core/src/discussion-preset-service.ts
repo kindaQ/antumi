@@ -30,7 +30,7 @@ export class DiscussionPresetService {
     return this.store.list()
   }
 
-  save(fields: DiscussionPresetFields, id?: string): DiscussionPreset {
+  save(fields: DiscussionPresetFields, id?: string, options: { createWithId?: boolean } = {}): DiscussionPreset {
     let parsed: DiscussionPresetFields
     try {
       parsed = DiscussionPresetFields.parse(fields)
@@ -40,7 +40,7 @@ export class DiscussionPresetService {
     if (this.store.findByName(parsed.name, id)) {
       throw new Rejection('discussion-preset-name-taken', '已有同名群聊配置')
     }
-    const preset = this.store.save(parsed, id)
+    const preset = this.store.save(parsed, id, options)
     this.changed(this.store.list())
     return preset
   }

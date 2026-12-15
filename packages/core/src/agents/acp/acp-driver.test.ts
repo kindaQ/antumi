@@ -1091,4 +1091,102 @@ describe('ACP takeover edge cases', () => {
     expect(due(defaultDriver)).toEqual([])
     expect(items(defaultDriver, 'approval')[0]).toMatchObject({ resolution: null })
   })
+
+  it('exposes efforts from modelMeta for non-current models, prefers live thought_level and keeps modelMeta across config_option_update', () => {
+    const dialect: AcpDialect = {
+      ...plain,
+      modelMeta: (meta) => {
+        const parsed = z.looseObject({
+          rate: z.string().optional(),
+          window: z.number().optional(),
+          efforts: z.array(z.string()).optional()
+        }).safeParse(meta).data
+        return { costRate: parsed?.rate ?? null, contextWindow: parsed?.window ?? null, ...(parsed?.efforts ? { efforts: parsed.efforts } : {}) }
+      }
+    }
+    const driver = new AcpDriver(dialect, 'stage', OPTIONS)
+    due(driver)
+    receive(driver, { id: 'plain-init', result: { protocolVersion: 1 } })
+    due(driver)
+    receive(driver, {
+      id: 'plain-session',
+      result: {
+        sessionId: 'session',
+        modes,
+        configOptions: [
+          {
+            id: 'model', name: 'Model', category: 'model', currentValue: 'm1',
+            options: [{ value: 'm1', name: 'Model 1' }, { value: 'm2', name: 'Model 2' }, { value: 'm3', name: 'Model 3' }]
+          },
+          {
+            id: 'thought_level', name: 'Thought', category: 'thought_level', currentValue: 'enabled',
+            options: [{ value: 'high', name: 'High' }, { value: 'enabled', name: 'Default' }]
+          }
+        ],
+        models: {
+          currentModelId: 'm1',
+          availableModels: [
+            { modelId: 'm1', name: 'Model 1', _meta: { rate: 'x1', window: 200_000, efforts: ['high'] } },
+            { modelId: 'm2', name: 'Model 2', _meta: { rate: 'x2', window: 1_000_000, efforts: ['low', 'high'] } },
+            { modelId: 'm3', name: 'Model 3' }
+          ]
+        }
+      }
+    })
+    expect(items(driver, 'state').at(-1)?.models).toEqual([
+      expect.objectContaining({ id: 'm1', costRate: 'x1', contextWindow: 200_000, efforts: ['high', 'enabled'] }),
+      expect.objectContaining({ id: 'm2', costRate: 'x2', contextWindow: 1_000_000, efforts: ['low', 'high'] }),
+      expect.objectContaining({ id: 'm3', efforts: [] })
+    ])
+
+    // A follow-up config_option_update omits models._meta; previously read metadata stays intact.
+    receive(driver, {
+      method: 'session/update',
+      params: {
+        sessionId: 'session',
+        update: {
+          sessionUpdate: 'config_option_update',
+          configOptions: [
+            {
+              id: 'model', name: 'Model', category: 'model', currentValue: 'm1',
+              options: [{ value: 'm1', name: 'Model 1' }, { value: 'm2', name: 'Model 2' }, { value: 'm3', name: 'Model 3' }]
+            },
+            {
+              id: 'thought_level', name: 'Thought', category: 'thought_level', currentValue: 'high',
+              options: [{ value: 'high', name: 'High' }, { value: 'enabled', name: 'Default' }]
+            }
+          ]
+        }
+      }
+    })
+    expect(items(driver, 'state').at(-1)?.models).toEqual([
+      expect.objectContaining({ id: 'm1', costRate: 'x1', contextWindow: 200_000, efforts: ['high', 'enabled'] }),
+      expect.objectContaining({ id: 'm2', costRate: 'x2', contextWindow: 1_000_000, efforts: ['low', 'high'] }),
+      expect.objectContaining({ id: 'm3', efforts: [] })
+    ])
+
+    // Legacy models-only responses (without a model entry in configOptions) also expose modelMeta efforts.
+    const legacy = new AcpDriver(dialect, 'stage', OPTIONS)
+    due(legacy)
+    receive(legacy, { id: 'plain-init', result: { protocolVersion: 1 } })
+    due(legacy)
+    receive(legacy, {
+      id: 'plain-session',
+      result: {
+        sessionId: 'session',
+        modes,
+        models: {
+          currentModelId: 'm1',
+          availableModels: [
+            { modelId: 'm1', name: 'Model 1', _meta: { efforts: ['high'] } },
+            { modelId: 'm2', name: 'Model 2', _meta: { efforts: ['low', 'high'] } }
+          ]
+        }
+      }
+    })
+    expect(items(legacy, 'state').at(-1)?.models.map((model) => [model.id, model.efforts])).toEqual([
+      ['m1', []],
+      ['m2', ['low', 'high']]
+    ])
+  })
 })

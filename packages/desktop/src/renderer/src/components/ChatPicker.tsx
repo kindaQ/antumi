@@ -82,7 +82,7 @@ export function modelMeta(model: Pick<ChatModel, 'contextWindow' | 'costRate'>):
 // A choice in the composer's toolbar: its value as a small button as wide as its words, and a menu
 // above it. A native select is as wide as its longest option, which left most values far from their
 // arrow.
-function PickerShell({ id, label, spoken, tone, disabled, title, align, placement = 'above', size, iconOnly = false, value, onClose, children }: {
+function PickerShell({ id, label, spoken, tone, disabled, title, align, placement = 'above', size, iconOnly = false, lead, value, onClose, children }: {
   id?: string
   label: string
   // The button's name for a screen reader, which cannot see the value's colour or suffix.
@@ -98,6 +98,8 @@ function PickerShell({ id, label, spoken, tone, disabled, title, align, placemen
   size?: PickerSize
   // A toolbar button showing only the value's icon, named by its tooltip.
   iconOnly?: boolean
+  // A mark for what the picker sets, before its value: a bolt for speed, a brain for the model.
+  lead?: ReactNode
   value: ReactNode
   onClose?: () => void
   children: (close: () => void) => ReactNode
@@ -134,7 +136,7 @@ function PickerShell({ id, label, spoken, tone, disabled, title, align, placemen
         disabled={disabled}
         onClick={() => (at ? dismiss() : open())}
       >
-        {iconOnly ? value : <><span className="chat-picker-value">{value}</span><ChevronDownIcon /></>}
+        {iconOnly ? value : <>{lead && <span className="chat-picker-icon chat-picker-lead-icon" aria-hidden="true">{lead}</span>}<span className="chat-picker-value">{value}</span><ChevronDownIcon /></>}
       </button>
       {at && (
         <ContextMenu at={at} align={align} above={placement === 'above'} trigger={button.current} width={size === 'field' ? button.current?.getBoundingClientRect().width : undefined} label={label} onClose={dismiss}>
@@ -190,8 +192,9 @@ export function PickerItem({ option, checked, onSelect, onAction, checkAtStart =
 }
 
 // One setting: its options listed with what each means, the current one checked.
-export function ChatPicker({ id, label, value, placeholder, options, onChange, disabled = false, title, tone, align = 'start', placement, size, iconOnly = false, search, checkAtStart = false, footer }: {
+export function ChatPicker({ id, label, value, placeholder, options, onChange, disabled = false, title, tone, align = 'start', placement, size, iconOnly = false, lead, buttonIcon, search, checkAtStart = false, footer }: {
   id?: string
+  lead?: ReactNode
   label: string
   value: string | null
   placeholder: string
@@ -206,6 +209,7 @@ export function ChatPicker({ id, label, value, placeholder, options, onChange, d
   size?: PickerSize
   // Only the picked option's icon on the button; every option then needs one.
   iconOnly?: boolean
+  buttonIcon?: ReactNode
   search?: { label: string; empty: string }
   // Marks the chosen option in a lead slot instead of at the row's end, for options that also
   // carry a mark of their own there, as the runtime location's add row does.
@@ -215,9 +219,10 @@ export function ChatPicker({ id, label, value, placeholder, options, onChange, d
 }) {
   const picked = options.find((option) => option.value === value)
   const current = picked?.label ?? placeholder
-  const shown = iconOnly ? picked?.icon : picked?.icon ? <><span className="chat-picker-icon" aria-hidden="true">{picked.icon}</span>{current}</> : current
+  const icon = buttonIcon ?? picked?.icon
+  const shown = iconOnly ? picked?.icon : buttonIcon ? <span className="chat-picker-button-icon-value"><span aria-hidden="true">{buttonIcon}</span><span>{current}</span></span> : icon ? <><span className="chat-picker-icon" aria-hidden="true">{icon}</span>{current}</> : current
   return (
-    <PickerShell id={id} label={label} spoken={`${label}：${current}`} tone={tone} disabled={disabled} title={title} align={align} placement={placement} size={size} iconOnly={iconOnly} value={shown}>
+    <PickerShell id={id} label={label} spoken={`${label}：${current}`} tone={tone} disabled={disabled} title={title} align={align} placement={placement} size={size} iconOnly={iconOnly} lead={lead} value={shown}>
       {(close) => (
         <>
           {!search && <div className="chat-picker-heading">{label}</div>}
@@ -314,13 +319,19 @@ export function PickerChoices({ heading, options, value, search, checkAtStart = 
 
 export type ModelOption = PickerOption & { efforts: readonly PickerOption[] }
 
-export function ChatModelMenu({ models, model, effort, switching, efforts, onPickModel, onEffort }: {
+// The menu's way back to the default: an entry above the models, checked while nothing is picked
+// explicitly, so a picked model can always be given back to the one the agent would run anyway.
+export type ModelDefaultChoice = { label: string; description?: string | null }
+
+export function ChatModelMenu({ models, model, effort, switching, efforts, defaultChoice, onPickModel, onDefault, onEffort }: {
   models: readonly ModelOption[]
   model: string | null
   effort: string | null
   switching: string | null
   efforts: readonly PickerOption[]
+  defaultChoice?: ModelDefaultChoice | null
   onPickModel: (option: ModelOption) => void
+  onDefault?: () => void
   onEffort: (effort: string) => void
 }) {
   const { query, scrollRef, onQuery } = usePickerSearch()
@@ -342,6 +353,7 @@ export function ChatModelMenu({ models, model, effort, switching, efforts, onPic
       )}
       <div ref={scrollRef} className="chat-picker-scroll" data-menu-scroll="">
         {!searchable && <div className="chat-picker-heading">{t('AgentModelPicker.model')}</div>}
+        {defaultChoice && <PickerItem option={{ value: '', label: defaultChoice.label, description: defaultChoice.description ?? null }} checked={model === null && switching === null} onSelect={() => onDefault?.()} />}
         {shown.map((option) => (
           <PickerItem
             key={option.value}
@@ -380,27 +392,35 @@ export function ChatModelMenu({ models, model, effort, switching, efforts, onPic
 
 // The model and how hard it thinks, as one button: "Opus 5.5 · 高". Its menu puts the models
 // in their own scroller above a fixed effort footer so a long list cannot scroll or shake the chips.
-// Picking a model that has efforts keeps the menu open for them.
-export function ChatModelPicker({ models, model, effort, onModel, onEffort, disabled = false, title, tone, align = 'end', placement, size }: {
+// Picking a model that has efforts keeps the menu open for them. A caller that keeps a default opens
+// the menu with the way back to it.
+export function ChatModelPicker({ models, model, resolvedModel, effort, onModel, onEffort, defaultChoice = null, onDefault, disabled = false, title, tone, align = 'end', placement, size, lead }: {
   models: readonly ModelOption[]
   model: string | null
+  // What runs while nothing is picked, which the button names even as the menu keeps the default
+  // checked. Absent, the picked model is what runs.
+  resolvedModel?: string | null
   effort: string | null
   onModel: (model: string) => void
   onEffort: (effort: string) => void
+  // The menu's way back to the default, when the caller keeps one.
+  defaultChoice?: ModelDefaultChoice | null
+  onDefault?: () => void
   disabled?: boolean
   title?: string
   tone?: string
   align?: 'start' | 'end'
   placement?: 'above' | 'below'
   size?: PickerSize
+  lead?: ReactNode
 }) {
   // A switch a running agent has yet to confirm: its efforts show, but wait for it.
   const [picked, setPicked] = useState<string | null>(null)
   const switching = picked !== null && picked !== model ? picked : null
-  const shown = models.find((each) => each.value === (switching ?? model))
+  const shown = models.find((each) => each.value === (switching ?? model ?? resolvedModel))
   const efforts = shown?.efforts ?? []
-  const modelLabel = models.find((each) => each.value === model)?.label ?? t('ChatPicker.defaultModel')
-  const effortLabel = models.find((each) => each.value === model)?.efforts.find((each) => each.value === effort)?.label ?? null
+  const modelLabel = models.find((each) => each.value === (resolvedModel ?? model))?.label ?? t('ChatPicker.defaultModel')
+  const effortLabel = models.find((each) => each.value === (resolvedModel ?? model))?.efforts.find((each) => each.value === effort)?.label ?? null
   const forget = useCallback(() => setPicked(null), [])
   return (
     <PickerShell
@@ -412,6 +432,7 @@ export function ChatModelPicker({ models, model, effort, onModel, onEffort, disa
       align={align}
       placement={placement}
       size={size}
+      lead={lead}
       value={<>{modelLabel}{effortLabel && <span className="chat-picker-suffix"> · {effortLabel}</span>}</>}
       onClose={forget}
     >
@@ -422,6 +443,11 @@ export function ChatModelPicker({ models, model, effort, onModel, onEffort, disa
           effort={effort}
           switching={switching}
           efforts={efforts}
+          defaultChoice={defaultChoice}
+          onDefault={onDefault && (() => {
+            close()
+            onDefault()
+          })}
           onPickModel={(option) => {
             if (option.efforts.length === 0) close()
             else setPicked(option.value)

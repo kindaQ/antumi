@@ -28,7 +28,8 @@ export function readsPathMentions(agent: string): boolean {
 // The @word or /word the caret is in, and where it runs: an @ not right after a letter, digit, dot
 // or dash (me@host is no mention; 看看@README is one), a / at the start or following whitespace.
 export interface Trigger {
-  // mention or command
+  // Only a leading slash offers saved and native commands.
+  leadingSlash: boolean
   kind: string
   start: number
   end: number
@@ -38,11 +39,12 @@ export interface Trigger {
 export function triggerAt(text: string, caret: number): Trigger | null {
   const end = Math.max(0, Math.min(caret, text.length))
   const before = text.slice(0, end)
-  const command = /(?:^|\s)\/([^\s/]*)$/.exec(before)
+  const command = /(?:^|\s)[/$]([^\s/$]*)$/.exec(before)
   const match = command ?? /(?:^|[^\w.-])@(\S*)$/.exec(before)
   if (match === null) return null
   const query = match[1] ?? ''
-  return { kind: command === null ? 'mention' : 'command', start: end - query.length - 1, end: end, query: query }
+  const start = end - query.length - 1
+  return { kind: command === null ? 'mention' : 'command', leadingSlash: start === 0 && before[0] === '/', start, end, query }
 }
 
 export interface Suggestion {
@@ -137,7 +139,7 @@ export interface SavedCommand {
 }
 
 export function commandPicks(trigger: Trigger, offered: AgentCommand[], saved: SavedCommand[]): Suggestion[] {
-  const leading = trigger.start === 0
+  const leading = trigger.leadingSlash
   const picks: Suggestion[] = []
   if (leading) {
     for (const command of saved) {
@@ -149,7 +151,7 @@ export function commandPicks(trigger: Trigger, offered: AgentCommand[], saved: S
   for (const command of offered) {
     if (leading || (command.skill && command.inline)) {
       picks.push({ kind: command.skill ? 'skill' : 'command', name: command.name, detail: command.description,
-        text: `/${command.name}`, takesArguments: command.skill || command.argumentHint !== null })
+        text: `${leading ? '/' : '$'}${command.name}`, takesArguments: command.skill || command.argumentHint !== null })
     }
   }
   return rankPicks(picks, trigger.query)

@@ -59,6 +59,12 @@ export function openCallerQuestions(calls: readonly AgentCall[], tasks: readonly
   return open.sort((a, b) => a.at - b.at).map(({ asked }) => asked)
 }
 
+// The next task whose review card is shown after the one named, wrapping; the oldest when none is.
+export function nextReviewId(ids: readonly string[], shown: string | null): string | null {
+  if (!ids.length) return null
+  return ids[(shown === null ? 0 : ids.indexOf(shown) + 1) % ids.length] ?? null
+}
+
 // The saved agents a phone lists: the user's own, not archived; one that only answers on chat
 // platforms has no conversation of the user's to go to.
 export function listedAgents(profiles: readonly AgentProfile[]): AgentProfile[] {

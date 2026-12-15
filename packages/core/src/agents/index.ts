@@ -20,6 +20,9 @@ import { omp } from './omp/omp-adapter'
 import { hermes } from './hermes/hermes-adapter'
 import { qoder, qodercn } from './qoder/qoder-adapter'
 import { kiro } from './kiro/kiro-adapter'
+import { doubao } from './doubao/doubao-adapter'
+import { raccoon } from './raccoon/raccoon-adapter'
+import { openclaw } from './openclaw/openclaw-adapter'
 
 // Hooks that only work together: a stalled turn is stopped and offered for retry. An adapter
 // declaring one without the other fails as core starts rather than mid-turn.
@@ -32,7 +35,7 @@ export function checkAdapter(adapter: AgentAdapter): AgentAdapter {
 }
 
 // One adapter per agent kind: one left out fails to compile.
-export const AGENT_ADAPTERS = { claude: checkAdapter(claude), codex: checkAdapter(codex), cursor: checkAdapter(cursor), opencode: checkAdapter(opencode), pi: checkAdapter(pi), dsh: checkAdapter(dsh), antigravity: checkAdapter(antigravity), zcode: checkAdapter(zcode), kimi: checkAdapter(kimi), gemini: checkAdapter(gemini), codebuddy: checkAdapter(codebuddy), codearts: checkAdapter(codearts), trae: checkAdapter(trae), omp: checkAdapter(omp), hermes: checkAdapter(hermes), workbuddy: checkAdapter(workbuddy), mcode: checkAdapter(mcode), qoder: checkAdapter(qoder), qodercn: checkAdapter(qodercn), kiro: checkAdapter(kiro) } satisfies Record<AgentKind, AgentAdapter>
+export const AGENT_ADAPTERS = { claude: checkAdapter(claude), codex: checkAdapter(codex), cursor: checkAdapter(cursor), opencode: checkAdapter(opencode), pi: checkAdapter(pi), dsh: checkAdapter(dsh), antigravity: checkAdapter(antigravity), zcode: checkAdapter(zcode), kimi: checkAdapter(kimi), gemini: checkAdapter(gemini), codebuddy: checkAdapter(codebuddy), codearts: checkAdapter(codearts), trae: checkAdapter(trae), omp: checkAdapter(omp), hermes: checkAdapter(hermes), workbuddy: checkAdapter(workbuddy), mcode: checkAdapter(mcode), qoder: checkAdapter(qoder), qodercn: checkAdapter(qodercn), kiro: checkAdapter(kiro), doubao: checkAdapter(doubao), raccoon: checkAdapter(raccoon), openclaw: checkAdapter(openclaw) } satisfies Record<AgentKind, AgentAdapter>
 
 export function adapterOf(kind: AgentKind): AgentAdapter {
   return AGENT_ADAPTERS[kind]

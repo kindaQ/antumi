@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { z } from 'zod'
 import type { ChatItem } from '@antumi/protocol'
 import type { ChatRecord, ChatStageOptions } from '../../chat-driver'
 import { parseChatRecord } from '../../chat-log'
@@ -254,7 +256,7 @@ describe('CodexAppServer questions asked in passing', () => {
   it('answers with a message of what was chosen, and puts a question aside with none', () => {
     const { driver, answer } = running()
     answer(asked('call_1', [commit]))
-    expect(driver.replyByMessage('async:call_1', { decision: 'allow', answers: { q1: ['可以，按这两条提交'] } })).toEqual({ text: '可以，按这两条提交', answers: { q1: ['可以，按这两条提交'] } })
+    expect(driver.replyByMessage('async:call_1', { decision: 'allow', answers: { q1: ['可以，按这两条提交'] } })).toEqual({ text: '可以按此提交吗？\n→ 可以，按这两条提交', answers: { q1: ['可以，按这两条提交'] } })
     expect(driver.replyByMessage('async:call_1', { decision: 'deny' })).toEqual({ text: null, answers: null })
     expect(driver.replyByMessage('7', { decision: 'allow' })).toBeUndefined()
     driver.apply({ dir: 'reply', at: 3, requestId: 'async:call_1', answers: { q1: ['可以，按这两条提交'] } })
@@ -262,12 +264,12 @@ describe('CodexAppServer questions asked in passing', () => {
     expect(driver.asking()).toEqual([])
   })
 
-  it('puts each answer under its question when there are several, and a reply for all once', () => {
+  it('puts each answer under its question even when the choices match', () => {
     const { driver, answer } = running()
     answer(asked('call_1', [commit, { title: '要推送吗？', options: ['推送', '先不推'] }]))
     expect(driver.replyByMessage('async:call_1', { decision: 'allow', answers: { q1: ['先不要提交'], q2: ['先不推'] } })?.text)
       .toBe('可以按此提交吗？\n→ 先不要提交\n\n要推送吗？\n→ 先不推')
-    expect(driver.replyByMessage('async:call_1', { decision: 'allow', answers: { q1: ['都先别动'], q2: ['都先别动'] } })?.text).toBe('都先别动')
+    expect(driver.replyByMessage('async:call_1', { decision: 'allow', answers: { q1: ['都先别动'], q2: ['都先别动'] } })?.text).toBe('可以按此提交吗？\n→ 都先别动\n\n要推送吗？\n→ 都先别动')
   })
 
   it('takes whatever the user says next as passing over what is still asked', () => {
@@ -400,6 +402,68 @@ describe('CodexAppServer commands', () => {
     if (answerSkills) driver.apply({ dir: 'in', at, frame: { id: 'antumi-skills', result: { data: [] } } })
     return { initialized, open }
   }
+
+  it.each([['priority', null, 'thread/start'], ['default', 'saved', 'thread/resume']] as const)('opens with service tier %s and keeps effort independent', (serviceTier, resume, method) => {
+    const driver = new CodexAppServer('stage-1', { ...OPTIONS, resume, preferred: { model: 'gpt-6.2-sol', effort: 'low', serviceTier } })
+    const { open } = handshake(driver, 'thread-1', { model: 'gpt-6.2-sol', serviceTier })
+    expect(open).toMatchObject({ method, params: { model: 'gpt-6.2-sol', serviceTier } })
+    const serviceTiers = [{ id: 'priority', name: 'Fast', description: 'Increased usage' }]
+    expect(driver.ready()).toBe(false)
+    const frame = { id: 'antumi-models', result: { data: [{ id: 'gpt-6.2-sol', serviceTiers }] } }
+    driver.apply({ dir: 'in', at, frame })
+    expect(driver.items.list().findLast((item) => item.kind === 'state')).toMatchObject({ models: [{ serviceTiers }] })
+    expect(driver.ready()).toBe(true)
+    expect(driver.send('go').wire).toMatchObject({ params: { effort: 'low' } })
+  })
+
+  it('refuses an explicit Fast tier when Codex opens at a different tier or the model does not offer it', () => {
+    for (const [confirmed, serviceTiers] of [['default', [{ id: 'priority', name: 'Fast', description: '' }]], ['priority', []]] as const) {
+      const driver = new CodexAppServer('stage-1', { ...OPTIONS, preferred: { serviceTier: 'priority' } })
+      handshake(driver, 'thread-1', { model: 'gpt-6.2-sol', serviceTier: confirmed })
+      driver.apply({ dir: 'in', at, frame: { id: 'antumi-models', result: { data: [{ id: 'gpt-6.2-sol', serviceTiers }] } } })
+      expect(driver.ready()).toBe(false)
+      expect(driver.failure()).toContain(serviceTiers.length ? 'Fast' : 'priority')
+    }
+    expect(handshake(new CodexAppServer('stage-1', OPTIONS)).open).not.toHaveProperty('params.serviceTier')
+  })
+
+  it('switches the speed tier between turns to one the model lists, and shows what Codex reports', () => {
+    const tiers = [{ id: 'priority', name: 'Fast', description: '2x speed' }]
+    const driver = new CodexAppServer('stage-1', OPTIONS)
+    handshake(driver, 'thread-1', { model: 'gpt-6.2-sol' })
+    driver.apply({ dir: 'in', at, frame: { id: 'antumi-models', result: { data: [{ id: 'gpt-6.2-sol', serviceTiers: tiers }, { id: 'gpt-mini', serviceTiers: [] }, { id: 'gpt-old' }] } } })
+    const shown = () => driver.items.list().findLast((item) => item.kind === 'state')
+    expect(shown()).toMatchObject({ serviceTier: 'default' })
+    expect(driver.send('first').wire).not.toHaveProperty('params.serviceTier')
+    driver.apply({ dir: 'in', at, frame: { method: 'turn/completed', params: { threadId: 'thread-1', turn: { id: 'turn-1', status: 'completed', items: [] } } } })
+
+    // Codex takes any tier a turn names, so the model's list decides.
+    expect(() => driver.setOption('serviceTier', 'ultra')).toThrow(expect.objectContaining({ reason: 'chat-option-invalid' }))
+    expect(driver.setOption('serviceTier', 'priority')).toEqual([])
+    driver.apply({ dir: 'option', at, option: 'serviceTier', value: 'priority' })
+    expect(shown()).toMatchObject({ serviceTier: 'priority' })
+    expect(driver.send('second').wire).toMatchObject({ params: { serviceTier: 'priority' } })
+    const settings = { method: 'thread/settings/updated', params: { threadId: 'thread-1', threadSettings: { model: 'gpt-6.2-sol', serviceTier: 'priority' } } }
+    expect(driver.logged(settings)).toMatchObject({ params: { threadSettings: { serviceTier: 'priority' } } })
+    driver.apply({ dir: 'in', at, frame: { method: 'turn/completed', params: { threadId: 'thread-1', turn: { id: 'turn-2', status: 'completed', items: [] } } } })
+
+    // A model with only Standard takes the thread back to it; one with no tiers shows none.
+    driver.apply({ dir: 'option', at, option: 'model', value: 'gpt-mini' })
+    expect(shown()).toMatchObject({ model: 'gpt-mini', serviceTier: 'default' })
+    expect(driver.send('third').wire).toMatchObject({ params: { model: 'gpt-mini', serviceTier: 'default' } })
+    driver.apply({ dir: 'in', at, frame: { method: 'turn/completed', params: { threadId: 'thread-1', turn: { id: 'turn-3', status: 'completed', items: [] } } } })
+    driver.apply({ dir: 'option', at, option: 'model', value: 'gpt-old' })
+    expect(shown()).toMatchObject({ model: 'gpt-old', serviceTier: null })
+    expect(() => driver.setOption('serviceTier', 'default')).toThrow(expect.objectContaining({ reason: 'chat-option-invalid' }))
+  })
+
+  it('shows the tier a resumed thread reports', () => {
+    const driver = new CodexAppServer('stage-1', { ...OPTIONS, resume: 'saved' })
+    handshake(driver, 'thread-1', { model: 'gpt-6.2-sol' })
+    driver.apply({ dir: 'in', at, frame: { id: 'antumi-models', result: { data: [{ id: 'gpt-6.2-sol', serviceTiers: [{ id: 'priority', name: 'Fast', description: '' }] }] } } })
+    driver.apply({ dir: 'in', at, frame: { method: 'thread/settings/updated', params: { threadId: 'thread-1', threadSettings: { serviceTier: 'priority' } } } })
+    expect(driver.items.list().findLast((item) => item.kind === 'state')).toMatchObject({ serviceTier: 'priority' })
+  })
 
   // A thread in plan mode whose first turn ended with a plan.
   const planned = (options = OPTIONS) => {
@@ -574,6 +638,59 @@ describe('CodexAppServer commands', () => {
     expect(driver.due()).toEqual([])
     driver.apply({ dir: 'in', at, frame: { method: 'skills/changed', params: {} } })
     expect(driver.due()).toEqual([{ id: 'antumi-skills', method: 'skills/list', params: { cwds: ['/work/repo'] } }])
+  })
+
+  const BUNDLE = { dir: path.join('/antumi', 'skills', 'bundles', 'abc') }
+  const roots = { id: 'antumi-skill-roots', method: 'skills/extraRoots/set', params: { extraRoots: [path.join(BUNDLE.dir, '.agents', 'skills')] } }
+  const bundled = (options: ChatStageOptions) => {
+    const driver = new CodexAppServer('stage-1', options)
+    driver.due().forEach((frame) => driver.apply({ dir: 'out', at, frame }))
+    driver.apply({ dir: 'in', at, frame: { id: 'antumi-init', result: {} } })
+    const frames = driver.due()
+    frames.forEach((frame) => driver.apply({ dir: 'out', at, frame }))
+    driver.apply({ dir: 'in', at, frame: { id: 'antumi-thread', result: { thread: { id: 'thread-1' } } } })
+    return { driver, frames }
+  }
+
+  it('hands the skills bundle over as a skills root once, before the thread and skills/list', () => {
+    const { driver, frames } = bundled({ ...OPTIONS, skills: BUNDLE })
+    const methods = frames.map((frame) => z.looseObject({ method: z.string() }).parse(frame).method)
+    expect(frames).toContainEqual(roots)
+    expect(methods.indexOf('skills/extraRoots/set')).toBeLessThan(methods.indexOf('thread/start'))
+    expect(methods.indexOf('skills/extraRoots/set')).toBeLessThan(methods.indexOf('skills/list'))
+    driver.apply({ dir: 'in', at, frame: { id: 'antumi-skill-roots', result: {} } })
+    // Setting the root is itself a change: Codex is asked for its list again, never given the root again.
+    driver.apply({ dir: 'in', at, frame: { method: 'skills/changed', params: {} } })
+    expect(driver.due()).toEqual([{ id: 'antumi-skills', method: 'skills/list', params: { cwds: ['/work/repo'] } }])
+    const skillPath = path.join(BUNDLE.dir, '.agents', 'skills', 'notes', 'SKILL.md')
+    driver.apply({ dir: 'out', at, frame: { id: 'antumi-skills', method: 'skills/list', params: { cwds: ['/work/repo'] } } })
+    driver.apply({ dir: 'in', at, frame: driver.logged({ id: 'antumi-skills', result: { data: [{ cwd: '/work/repo', skills: [{ name: 'antumi-skills:notes', description: 'Take notes', path: skillPath, scope: 'user', enabled: true }] }] } }) })
+    expect(driver.ready()).toBe(true)
+    expect(driver.due()).toEqual([])
+    expect(ofKind(driver.items.list(), 'state')[0]?.commands).toContainEqual({ name: 'antumi-skills:notes', description: 'Take notes', argumentHint: null, kind: 'skill', inline: true })
+    expect(driver.send('/antumi-skills:notes 记一下').wire).toMatchObject({
+      params: { input: [{ type: 'text', text: '/antumi-skills:notes 记一下' }, { type: 'skill', name: 'antumi-skills:notes', path: skillPath }] }
+    })
+    // Rebuilt from its log, the stage does not give the root again either.
+    const rebuilt = new CodexAppServer('stage-1', { ...OPTIONS, skills: BUNDLE })
+    for (const frame of [{ id: 'antumi-init', method: 'initialize', params: {} }, { method: 'initialized' }, ...frames]) rebuilt.apply({ dir: 'out', at, frame })
+    rebuilt.apply({ dir: 'in', at, frame: { id: 'antumi-init', result: {} } })
+    expect(rebuilt.due()).not.toContainEqual(roots)
+  })
+
+  it('goes on with Codex\'s own skills when it cannot take the bundle', () => {
+    const { driver } = bundled({ ...OPTIONS, skills: BUNDLE })
+    driver.apply({ dir: 'in', at, frame: { id: 'antumi-skill-roots', error: { code: -32601, message: 'method not found' } } })
+    driver.apply({ dir: 'in', at, frame: { id: 'antumi-skills', result: { data: [] } } })
+    expect(driver.ready()).toBe(true)
+    expect(driver.failure()).toBeNull()
+    expect(driver.due()).toEqual([])
+    expect(ofKind(driver.items.list(), 'notice').map((notice) => notice.text)).toEqual(['当前 Codex 版本用不了技能库里的技能，升级 Codex 后可用'])
+  })
+
+  it('gives no skills root without a bundle, or locked down', () => {
+    expect(bundled(OPTIONS).frames).not.toContainEqual(expect.objectContaining({ method: 'skills/extraRoots/set' }))
+    expect(bundled({ ...OPTIONS, lockdown: true, skills: BUNDLE }).frames).not.toContainEqual(expect.objectContaining({ method: 'skills/extraRoots/set' }))
   })
 
   it('leaves a waiting plan waiting through a command', () => {

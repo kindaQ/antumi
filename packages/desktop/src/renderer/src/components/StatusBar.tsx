@@ -21,6 +21,7 @@ import { ContextMenu, MenuItem, type MenuPoint } from './ContextMenu'
 import { useOccludesBrowser } from '../browser-occlusion'
 import wechatGroup from '../assets/wechat-group.png'
 import { useSupportIssueUrl } from './ContactAuthor'
+import { SponsorDialog } from './SponsorDialog'
 import type { SshStartupProgress } from '../../../shared/backend-location'
 import { watchSshStartup } from '../desktop-bridge'
 import { SshConnectionStatus } from './SshConnectionStatus'
@@ -140,12 +141,12 @@ function WechatGroupDialog({ onClose }: { onClose: () => void }) {
   </dialog>
 }
 
-// Always in sight at the far end, with community and issue-reporting paths in one place.
-function FeedbackButton() {
+function SupportButton() {
   const issueUrl = useSupportIssueUrl()
   const trigger = useRef<HTMLButtonElement>(null)
   const [at, setAt] = useState<MenuPoint | null>(null)
   const [communityOpen, setCommunityOpen] = useState(false)
+  const [sponsorOpen, setSponsorOpen] = useState(false)
   const closeMenu = () => setAt(null)
   return (
     <>
@@ -154,7 +155,7 @@ function FeedbackButton() {
         ref={trigger}
         type="button"
         className="tool-button statusbar-feedback"
-        aria-label={t('StatusBar.feedback')}
+        aria-label={t('SupportSettings.title')}
         aria-haspopup="menu"
         aria-expanded={at !== null}
         data-tooltip={t('StatusBar.feedbackTooltip')}
@@ -165,15 +166,17 @@ function FeedbackButton() {
         }}
       >
         <MegaphoneIcon />
-        <span className="statusbar-label">{t('StatusBar.feedback')}</span>
+        <span className="statusbar-label">{t('SupportSettings.title')}</span>
       </button>
-      {at && <ContextMenu at={at} align="end" above trigger={trigger.current} label={t('StatusBar.feedback')} onClose={closeMenu}>
+      {at && <ContextMenu at={at} align="end" above trigger={trigger.current} label={t('SupportSettings.title')} onClose={closeMenu}>
         <MenuItem icon={<ChatIcon />} label={t('StatusBar.joinCommunity')} onSelect={() => { closeMenu(); setCommunityOpen(true) }} />
         <a className="menu-item feedback-issue-link" role="menuitem" href={issueUrl} target="_blank" rel="noreferrer" onClick={closeMenu}>
           <span className="menu-item-icon"><BugIcon /></span><span className="menu-item-title">{t('StatusBar.submitGitHubIssue')}</span>
         </a>
+        <MenuItem icon={<CoffeeIcon />} label={t('SupportSettings.sponsor')} onSelect={() => { closeMenu(); setSponsorOpen(true) }} />
       </ContextMenu>}
       {communityOpen && <WechatGroupDialog onClose={() => setCommunityOpen(false)} />}
+      {sponsorOpen && <SponsorDialog onClose={() => setSponsorOpen(false)} />}
     </>
   )
 }
@@ -510,7 +513,7 @@ export function StatusBar({ panelsInTitleBar }: { panelsInTitleBar: boolean }) {
       {!panelsInTitleBar && <UtilityPanelButtons side="top-end" />}
       <DanmakuButton />
       <AwakeButton />
-      <FeedbackButton />
+      <SupportButton />
     </footer>
   )
 }

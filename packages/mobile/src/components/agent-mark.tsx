@@ -29,16 +29,26 @@ const MARKS: Record<AgentKind, Mark> = {
   hermes: { viewBox: '0 0 24 24', paths: [{ d: 'M4 3h4v6h8V3h4v18h-4v-6H8v6H4z' }] },
   mcode: { viewBox: '0 0 16 16', paths: [{ d: 'M2 3h3l3 5 3-5h3v10h-2V6.5l-4 6-4-6V13H2V3Z' }] },
   workbuddy: { xml: AGENT_BRAND_ARTWORK.workbuddy },
+  doubao: { xml: AGENT_BRAND_ARTWORK.doubao },
+  raccoon: { xml: AGENT_BRAND_ARTWORK.raccoon },
+  // OpenClaw's ui/public/favicon.svg, in one colour with the eyes cut out.
+  openclaw: { viewBox: '0 0 120 120', paths: [{ d: 'M60 10 C30 10 15 35 15 55 C15 75 30 95 45 100 L45 110 L55 110 L55 100 C55 100 60 102 65 100 L65 110 L75 110 L75 100 C90 95 105 75 105 55 C105 35 90 10 60 10ZM39 35a6 6 0 1 0 12 0a6 6 0 1 0-12 0M69 35a6 6 0 1 0 12 0a6 6 0 1 0-12 0', evenOdd: true }, { d: 'M20 45 C5 40 0 50 5 60 C10 70 20 65 25 55 C28 48 25 45 20 45ZM100 45 C115 40 120 50 115 60 C110 70 100 65 95 55 C92 48 95 45 100 45ZM46 14Q35 3 29 7L31 10Q36 8 44 17ZM74 14Q85 3 91 7L89 10Q84 8 76 17Z' }] },
   qoder: QODER_MARK,
   qodercn: QODER_MARK,
   kiro: { viewBox: '0 0 32 32', paths: [{ d: 'M17.383 5.422a7.556 7.556 0 0 1 6.008 3.805c.148.257.406.796.52 1.085.394 1 .632 2.157.769 3.75.035.38.05 1.965.023 2.407-.125 2.168-.625 4.183-1.515 6.078a9.77 9.77 0 0 1-.801 1.437c-.93 1.305-2.320 2.332-3.480 2.570-.895.184-1.602-.1-2.048-.827a3.420 3.420 0 0 1-.25-.528c-.035-.097-.062-.129-.086-.09-.003.008-.09.075-.191.153-.95.722-2.02 1.175-3.059 1.293-.273.03-.859.023-1.085-.016-.715-.121-1.286-.441-1.649-.93a2.563 2.563 0 0 1-.328-.632c-.117-.36-.156-.813-.117-1.227.054-.55.226-1.184.484-1.766a.48.48 0 0 0 .043-.117 2.11 2.11 0 0 0-.137.055c-.363.16-.898.305-1.308.351-.844.098-1.426-.14-1.715-.699-.106-.203-.149-.39-.16-.676-.008-.261.008-.43.066-.656.059-.23.121-.367.403-.89.382-.72.492-.946.636-1.348.328-.899.48-1.723.688-3.754.148-1.469.254-2.14.433-2.766.028-.09.078-.277.114-.414.796-3.074 3.113-5.183 6.148-5.601.129-.016.309-.04.399-.047.238-.016.96-.02 1.195 0ZM16.754 11.336a.815.815 0 0 0-.375.219c-.176.18-.293.441-.356.804-.039.235-.058.602-.039.868.028.406.082.64.204.894.128.262.304.426.546.496.106.031.383.031.5 0 .422-.113.703-.531.801-1.191a4.822 4.822 0 0 0-.012-.95c-.062-.378-.183-.675-.359-.863a.808.808 0 0 0-.648-.293.804.804 0 0 0-.262.016ZM20.375 11.328a1.01 1.01 0 0 0-.363.188c-.164.144-.293.402-.364.718-.05.23-.07.426-.07.743 0 .32.02.511.07.742.11.496.352.808.688.898.121.031.379.031.5 0 .402-.105.68-.5.781-1.11.035-.198.047-.648.024-.87-.063-.63-.293-1.059-.649-1.23a1.513 1.513 0 0 0-.219-.079 1.362 1.362 0 0 0-.398 0Z', evenOdd: true }] },
 }
 
+// A mark with a brand colour of its own keeps it in both themes, as on the desktop: Claude's orange.
+// The other outline marks are one colour by their owners' terms or their own design, and take the
+// text colour they are given; the artwork above carries its colours in itself.
+const OWN_COLOR: Partial<Record<AgentKind, string>> = { claude: '#D97757' }
+
+// color: what a one-colour mark is drawn in; one with a colour of its own ignores it.
 export function AgentMark({ agent, size, color }: { agent: AgentKind; size: number; color: string }) {
   const mark = MARKS[agent]
   if ('xml' in mark) return <SvgXml xml={mark.xml} width={size} height={size} color={color} />
   return (
-    <Svg width={size} height={size} viewBox={mark.viewBox} fill={color}>
+    <Svg width={size} height={size} viewBox={mark.viewBox} fill={OWN_COLOR[agent] ?? color}>
       {mark.gradients ? (
         <Defs>
           {mark.gradients.map((gradient) => (

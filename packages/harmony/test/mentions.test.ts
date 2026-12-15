@@ -10,16 +10,16 @@ describe('the HarmonyOS @ and / menus', () => {
   })
 
   it('finds the @word or /word at the caret', () => {
-    expect(triggerAt('look at @src/ma', 15)).toEqual({ kind: 'mention', start: 8, end: 15, query: 'src/ma' })
+    expect(triggerAt('look at @src/ma', 15)).toEqual({ kind: 'mention', leadingSlash: false, start: 8, end: 15, query: 'src/ma' })
     // Chinese runs straight into it; an address is no mention.
-    expect(triggerAt('看看@READ', 7)).toEqual({ kind: 'mention', start: 2, end: 7, query: 'READ' })
+    expect(triggerAt('看看@READ', 7)).toEqual({ kind: 'mention', leadingSlash: false, start: 2, end: 7, query: 'READ' })
     expect(triggerAt('mail me@host', 12)).toBeNull()
     // Only the part before the caret is replaced.
-    expect(triggerAt('@abc def', 2)).toEqual({ kind: 'mention', start: 0, end: 2, query: 'a' })
+    expect(triggerAt('@abc def', 2)).toEqual({ kind: 'mention', leadingSlash: false, start: 0, end: 2, query: 'a' })
     // Command and skill lookups preserve following text.
-    expect(triggerAt('/rev', 4)).toEqual({ kind: 'command', start: 0, end: 4, query: 'rev' })
+    expect(triggerAt('/rev', 4)).toEqual({ kind: 'command', leadingSlash: true, start: 0, end: 4, query: 'rev' })
     expect(triggerAt('/review the diff', 7)?.query).toBe('review')
-    expect(triggerAt('see /tmp', 8)).toEqual({ kind: 'command', start: 4, end: 8, query: 'tmp' })
+    expect(triggerAt('see /tmp', 8)).toEqual({ kind: 'command', leadingSlash: false, start: 4, end: 8, query: 'tmp' })
     expect(triggerAt('see /tmp/re', 11)).toBeNull()
     expect(placePick('请看@然后继续', triggerAt('请看@然后继续', 3)!, 'a.ts')).toEqual({ text: '请看 a.ts 然后继续', caret: 8 })
   })
@@ -33,7 +33,9 @@ describe('the HarmonyOS @ and / menus', () => {
     const range = triggerAt(text, text.indexOf('复'))!
     const picks = commandPicks(range, commands, [])
     expect(picks.map((pick) => pick.name)).toEqual(['check'])
-    expect(placePick(text, range, picks[0]!.text).text).toBe('/check 再用 /check 复核')
+    expect(placePick(text, range, picks[0]!.text).text).toBe('/check 再用 $check 复核')
+    expect(commandPicks(triggerAt('$', 1)!, commands, []).map(pick => pick.text)).toEqual(['$check'])
+    expect(triggerAt('前文$check', 7)).toBeNull()
     const twice = '请看 a.ts @然后继续'
     expect(placePick(twice, triggerAt(twice, twice.indexOf('@') + 1)!, 'b.ts').text).toBe('请看 a.ts b.ts 然后继续')
   })

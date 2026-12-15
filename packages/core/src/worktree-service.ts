@@ -214,6 +214,21 @@ export class WorktreeService {
       return this.inspectAll((each) => each.conversationId !== null && ids.has(each.conversationId))
     }
     const worktrees = await this.inspectAll()
+    // A squash changes commit IDs. Compare snapshots only for display, once per repo per list.
+    const histories = new Map<string, Promise<string | null>>()
+    await Promise.all(worktrees.map(async (worktree) => {
+      const { unmerged, repo, path: dir } = worktree
+      if (!unmerged?.count || !repo || worktree.changes !== 0 || worktree.planning || worktree.locked ||
+          worktree.inUse || worktree.alone || worktree.pullRequest?.state === 'merged') return
+      const history = histories.get(repo) ?? gitOrNull(dir, [
+        'log', '--first-parent', '-128', '--no-show-signature', '--format=%T %H', `refs/remotes/${unmerged.into}`, '--'
+      ])
+      histories.set(repo, history)
+      const tree = await gitOrNull(dir, ['rev-parse', 'HEAD^{tree}'])
+      if (!tree) return
+      const match = (await history)?.split('\n').find((line) => line.startsWith(tree + ' '))
+      if (match) unmerged.matchingCommit = match.slice(tree.length + 1)
+    }))
     this.countSizes(worktrees.map((worktree) => worktree.path))
     return worktrees
   }
@@ -304,25 +319,26 @@ export class WorktreeService {
   // `wanted` picks by what is known before git is asked, as asking git of every worktree is slow.
   private async inspectAll(wanted?: (owned: { dir: string; real: string; conversationId: string | null }) => boolean): Promise<ManagedWorktree[]> {
     const tasks = this.tasks.list()
-    const listing = new Map(tasks.flatMap((task) => task.repos.flatMap((repo) => (repo.worktreePath ? [[repo.worktreePath, task.id] as const] : []))))
+    const listing = new Map(tasks.flatMap((task) => task.repos.flatMap((repo) => (repo.worktreePath ? [[repo.worktreePath, { taskId: task.id, repoPath: repo.path }] as const] : []))))
     const byShortId = new Map(tasks.map((task) => [shortTaskId(task.id), task.id]))
     // Conversations keep their projects by real path, and so do delegations their worktrees.
     const conversations = this.conversations.list()
     const calls = this.conversations.callWorktrees?.() ?? []
     const [found, busy] = await Promise.all([this.allFolders(), this.tasks.inUse()])
     const owned = await Promise.all(found.map(async (folder) => {
-      const taskId = listing.get(folder.dir) ?? byShortId.get(folder.shortId) ?? null
       const real = await realpath(folder.dir).catch(() => folder.dir)
+      const entry = listing.get(folder.dir)
+      const taskId = entry?.taskId ?? byShortId.get(folder.shortId) ?? null
       const call = taskId ? undefined : calls.find((each) => each.dir === real)
       const conversation = taskId ? undefined : worktreeOwner(conversations.filter((each) => each.projectPaths.includes(real)), folder.shortId) ?? (call ? conversations.find((each) => each.id === call.conversationId) : undefined)
       const agentCall = call ? { id: call.id, parentId: call.parentId, open: call.open } : null
       // A member's worktree is in use for as long as its call is open: its setup may be running there.
       const inUse = taskId !== null ? busy.has(taskId) : agentCall ? agentCall.open : conversation?.chat?.turn === 'running'
       const conversationArchived = !agentCall && conversation?.archivedAt != null
-      return { folder, taskId, real, owner: { conversationId: conversation?.id ?? call?.conversationId ?? null, conversationArchived, agentCall, inUse } }
+      return { folder, taskId, repoPath: entry?.repoPath, real, owner: { conversationId: conversation?.id ?? call?.conversationId ?? null, conversationArchived, agentCall, inUse } }
     }))
     return Promise.all(owned.filter(({ folder, real, owner }) => !wanted || wanted({ dir: folder.dir, real, conversationId: owner.conversationId }))
-      .map(async ({ folder, taskId, owner }) => ({ ...(await this.inspect(folder, taskId)), ...owner })))
+      .map(async ({ folder, taskId, repoPath, owner }) => ({ ...(await this.inspect(folder, taskId, repoPath)), ...owner })))
   }
 
   // Every root's, each looked in once however it is reached; one that is missing or unreadable, as
@@ -339,7 +355,7 @@ export class WorktreeService {
     return found
   }
 
-  private async inspect({ dir, planning }: Folder, taskId: string | null): Promise<ManagedWorktree> {
+  private async inspect({ dir, planning }: Folder, taskId: string | null, repoPath: string | undefined): Promise<ManagedWorktree> {
     const [status, commonDir, gitDir] = await Promise.all([
       gitOrNull(dir, ['status', '--porcelain=v2', '--branch']),
       gitOrNull(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir']),
@@ -357,7 +373,10 @@ export class WorktreeService {
     ])
     const count = into ? await gitOrNull(dir, ['rev-list', '--count', `${into}..HEAD`]) : null
     const repo = commonDir ? path.normalize(path.basename(commonDir) === '.git' ? path.dirname(commonDir) : commonDir) : null
-    const pull = taskId && branch ? this.pullRequests(taskId).find((link) => link.headBranch === branch && link.status) : undefined
+    const oid = lines.find((line) => line.startsWith('# branch.oid '))?.slice('# branch.oid '.length)
+    const pull = taskId && branch ? this.pullRequests(taskId).find((link) => link.repoPath === (repoPath ?? repo) &&
+      link.headBranch === branch && link.status &&
+      (link.status.state !== 'merged' || link.status.headSha === oid)) : undefined
     return {
       path: dir,
       repo,

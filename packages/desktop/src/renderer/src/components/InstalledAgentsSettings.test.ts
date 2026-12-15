@@ -6,7 +6,7 @@ import { createRpcClient, initialAgentCliStatus, ModelProvider, type AgentCliSta
 import { useCore } from '../core-store'
 import { setLocale } from '../i18n'
 import { DEFAULT_PREFERENCES, usePreferences } from '../preferences'
-import { InstalledAgentsSettings } from './InstalledAgentsSettings'
+import { clearDraftModelChoice, InstalledAgentsSettings } from './InstalledAgentsSettings'
 
 vi.hoisted(() => {
   const matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
@@ -115,5 +115,77 @@ describe('InstalledAgentsSettings', () => {
     useCore.setState({ environment: check('codex') })
     expect(render()).toContain('尚未确认登录状态')
     expect(render()).not.toContain('验证本机模型')
+  })
+
+  it('shows a backend switch hint only when no backend was explicitly chosen and a newer backend is installed', () => {
+    const antigravityEnv = (active: string, available: string[]): Environment => ({
+      checks: [{ tool: 'antigravity', status: 'ok', signedIn: true, version: active === 'managed-acp' ? '1.4.1' : '1.5.15', path: '/bin/agy', runtime: { active, available } }],
+      checkedAt: 0,
+      searchPath: []
+    })
+    const withBackends = (agentBackends: Record<string, string>) => ({
+      ...useCore.getState().chatSettings,
+      version: 1,
+      agentBackends
+    }) as ReturnType<typeof useCore.getState>['chatSettings']
+
+    useCore.setState({
+      environment: antigravityEnv('managed-acp', ['agy-cli', 'managed-acp']),
+      chatSettings: withBackends({})
+    })
+    const html = render()
+    expect(html).toContain('检测到本机已安装 agy 原生 ACP，可在上方切换')
+
+    // Users who explicitly picked standalone ACP Server should not keep seeing the hint.
+    useCore.setState({ chatSettings: withBackends({ antigravity: 'managed-acp' }) })
+    expect(render()).not.toContain('检测到本机已安装 agy 原生 ACP')
+
+    useCore.setState({ environment: antigravityEnv('agy-cli', ['agy-cli', 'managed-acp']), chatSettings: withBackends({}) })
+    expect(render()).not.toContain('检测到本机已安装 agy 原生 ACP')
+
+    useCore.setState({ environment: antigravityEnv('managed-acp', ['managed-acp']), chatSettings: withBackends({}) })
+    expect(render()).not.toContain('检测到本机已安装 agy 原生 ACP')
+  })
+
+  it('hides the default model control on older cores and reflects follow-default vs override when supported', () => {
+    useCore.setState({
+      environment: check('codex'),
+      chatSettings: { promptSuggestions: true }
+    })
+    expect(render()).not.toContain('默认模型')
+
+    useCore.setState({
+      chatSettings: { promptSuggestions: true, agentDefaultModels: {} }
+    })
+    const followHtml = render()
+    expect(followHtml).toContain('默认模型')
+    expect(followHtml).toContain('未单独指定时，使用该工具自身的默认模型。')
+
+    useCore.setState({
+      chatSettings: { promptSuggestions: true, agentDefaultModels: { codex: { model: 'gpt-6.3-astra', effort: 'high' } } }
+    })
+    const overrideHtml = render()
+    expect(overrideHtml).toContain('gpt-6.3-astra')
+    expect(overrideHtml).toContain('高')
+    expect(overrideHtml).toContain('仅在 Antumi 内对新对话、委派和任务生效，不修改该工具的本地配置。')
+  })
+
+  it('clears stale draftChoices model/effort while preserving remembered permission mode and other agents', () => {
+    usePreferences.setState({
+      ...DEFAULT_PREFERENCES,
+      draftChoices: {
+        codex: { mode: 'plan', model: 'gpt-6.3-astra', effort: 'high' },
+        claude: { model: 'opus', effort: 'low' }
+      }
+    })
+    clearDraftModelChoice('codex')
+    expect(usePreferences.getState().draftChoices).toEqual({
+      codex: { mode: 'plan' },
+      claude: { model: 'opus', effort: 'low' }
+    })
+    clearDraftModelChoice('claude')
+    expect(usePreferences.getState().draftChoices).toEqual({
+      codex: { mode: 'plan' }
+    })
   })
 })

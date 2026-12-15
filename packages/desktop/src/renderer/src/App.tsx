@@ -1,7 +1,7 @@
 import { AgentsView } from './components/AgentProfiles'
 import { t, useLocale } from './i18n'
 import { useEffect } from 'react'
-import { conversationDraftKey, selectTask, setSettingsOpen, useCore, useSplitPanes } from './core-store'
+import { conversationDraftKey, maximizedUtilityPanel, selectTask, setSettingsOpen, useCore, useSplitPanes } from './core-store'
 import { NewTaskDialog } from './components/NewTaskDialog'
 import { SettingsPage } from './components/SettingsPage'
 import { SourceInboxView } from './components/SourceInboxView'
@@ -91,7 +91,6 @@ export function App() {
   const taskLaunchId = useCore((s) => s.taskLaunchId)
   const settingsOpen = useCore((s) => s.settingsOpen)
   const gitPanelOpen = useCore((s) => s.gitPanelOpen)
-  const gitMaximized = useCore((s) => s.gitMaximized)
   const worktreesOpen = useCore((s) => s.worktreesOpen)
   const routinesOpen = useCore((s) => s.routinesOpen)
   const overviewOpen = useCore((s) => s.overviewOpen)
@@ -100,27 +99,13 @@ export function App() {
   const inboxOpen = useCore((s) => s.inboxOpen)
   const loginOpen = useCore((s) => s.login !== null)
   const terminalPanelOpen = useCore((s) => s.terminalPanelOpen)
-  const terminalMaximized = useCore((s) => s.terminalMaximized)
   const browserPanelOpen = useCore((s) => s.browserPanelOpen)
-  const browserMaximized = useCore((s) => s.browserMaximized)
   const portsPanelOpen = useCore((s) => s.portsPanelOpen)
-  const portsMaximized = useCore((s) => s.portsMaximized)
   const filesPanelOpen = useCore((s) => s.filesPanelOpen)
-  const filesMaximized = useCore((s) => s.filesMaximized)
   const search = useCore((s) => s.search)
   const utilityPanelOrder = useCore((s) => s.utilityPanelOrder)
   const menuCollapsed = usePreferences((s) => s.sidebarMenuCollapsed)
-  const maximizedUtility = browserPanelOpen && browserMaximized
-    ? 'browser'
-    : terminalPanelOpen && terminalMaximized
-      ? 'terminal'
-      : portsPanelOpen && portsMaximized
-        ? 'ports'
-        : filesPanelOpen && filesMaximized
-          ? 'files'
-          : gitPanelOpen && gitMaximized
-            ? 'git'
-            : undefined
+  const maximizedUtility = useCore(maximizedUtilityPanel)
 
   // With the menu collapsed to icons, the title bar, the icons and the status bar frame the pages,
   // which sit on a card below the title bar.

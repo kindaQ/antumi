@@ -16,3 +16,20 @@ export function startModeOf(task: Task, tasks: Record<string, Task>): ChatPermis
 export function startBlockerOf(task: Task, tasks: Record<string, Task>): StartBlocker | null {
   return checkStart(task, dependenciesOf(task, tasks))
 }
+
+// A new task either plans first, as one keeps no mode, or runs in a mode the user picks; the choice
+// is offered only where the agent has both. Planning sends no mode, as before the choice existed.
+export type NewTaskStart = 'plan' | 'run'
+
+export function runModesOf(modes: readonly ChatPermissionMode[]): ChatPermissionMode[] {
+  return modes.filter((mode) => mode !== 'plan')
+}
+
+export function offersStartChoice(modes: readonly ChatPermissionMode[]): boolean {
+  return modes.includes('plan') && runModesOf(modes).length > 0
+}
+
+export function newTaskMode(start: NewTaskStart, modes: readonly ChatPermissionMode[], picked: ChatPermissionMode): ChatPermissionMode | undefined {
+  if (start === 'plan' || !offersStartChoice(modes)) return undefined
+  return picked !== 'plan' && modes.includes(picked) ? picked : runModesOf(modes)[0]
+}

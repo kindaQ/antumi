@@ -26,11 +26,25 @@ export function checkForUpdate(): void {
   void window.antumi?.checkForUpdate?.().catch(() => {})
 }
 
-export function installUpdate(): void {
-  void (async () => {
-    if (window.antumi?.platform === 'win32' && useBackendLocation.getState().state?.running === 'local') await releaseIdleChats().catch(() => {})
-    await window.antumi?.installUpdate?.()
-  })().catch(() => {})
+// Where an install stops the sessions in its way once the user agrees: on both, the backend
+// runs from the files the update replaces.
+export function canStopForInstall(): boolean {
+  return window.antumi?.platform === 'win32' || window.antumi?.platform === 'darwin'
+}
+
+// Installs, and answers with the sessions that kept it from going: none when it went or failed
+// otherwise. Idle chat agents go first, as they would after their idle wait.
+export async function installUpdate(confirmed?: string[]): Promise<UpdateState['blockers']> {
+  try {
+    if (!confirmed && canStopForInstall() && useBackendLocation.getState().state?.running === 'local') await releaseIdleChats().catch(() => {})
+    // An older main answers nothing; its state still arrives through the feed.
+    const result = UpdateState.safeParse(await window.antumi?.installUpdate?.(confirmed))
+    if (!result.success) return []
+    useUpdate.setState({ state: result.data })
+    return result.data.status === 'error' && result.data.error === 'agents-running' ? result.data.blockers : []
+  } catch {
+    return []
+  }
 }
 
 export function skipUpdate(version: string | null): void {

@@ -71,7 +71,11 @@ export async function warmAccount(host: SessionHost, accounts: Pick<AgentAccount
     const model = agentDescriptor(agent).quotaAutomation?.model
     if (!model) throw new Error('没有可用于额度预热的轻量模型')
     const command = await quick.command('Reply with exactly OK. Do not use any tools.', model, file)
-    const overrides = adapter.warmup ? adapter.warmup.args(await daemonQuick(host, { ...adapter.warmup.probe, env: { ...adapter.warmup.probe.env, ...launch.env } }, dir, agent)) : []
+    let overrides: string[] = []
+    if (adapter.warmup) {
+      const probe = await adapter.warmup.probe()
+      overrides = adapter.warmup.args(await daemonQuick(host, { ...probe, env: { ...probe.env, ...launch.env } }, dir, agent))
+    }
     const boundary = command.args.lastIndexOf('--')
     const guarded = boundary === -1 ? [...command.args, ...overrides] : [...command.args.slice(0, boundary), ...overrides, ...command.args.slice(boundary)]
     const args = command.stdin === null ? guarded : guarded.at(-1) === '-'

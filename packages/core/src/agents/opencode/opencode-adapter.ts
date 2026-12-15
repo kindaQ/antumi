@@ -7,8 +7,10 @@ import { clearMcpReadyFile, mcpReadyFile, mcpReadyWithin, mcpServerReporting } f
 import { OPENCODE_MODES, OpenCodeAcp } from './opencode-acp'
 import { detectOpenCode, opencodeCatalog, opencodeCompatible, opencodeInstallation, requireOpenCode } from './opencode-cli'
 import { PROVIDER_KEY_ENV, PROVIDER_MARK_ENV } from '../../provider-launch'
-import { opencodeConfig, opencodeProviderModels } from './opencode-config'
+import { opencodeCatalogConfigFiles, opencodeConfig, opencodeProviderModels } from './opencode-config'
 import { opencodeMcpToolName } from './opencode-dialect'
+import { prepareIsolatedHistoryHome } from '../isolated-history'
+import { opencodeHistoryEnv } from './opencode-history'
 import { opencodeRewind } from './opencode-rewind'
 
 const readyFile = (stage: AgentStage) => mcpReadyFile(stage, 'opencode')
@@ -77,6 +79,7 @@ export const opencode: AgentAdapter = {
   mcpApproval: 'antumi',
   mcpToolName: opencodeMcpToolName,
   catalog: opencodeCatalog,
+  catalogConfigFiles: opencodeCatalogConfigFiles,
   detect: detectOpenCode,
   installation: opencodeInstallation,
   // Antumi's server rides in its config, where OpenCode loads it beside the session, not before
@@ -84,10 +87,11 @@ export const opencode: AgentAdapter = {
   // tools goes without them. So the stage waits for that.
   launch: {
     mcp: (server, stage) => mcpServerReporting(server, readyFile(stage), stage.planOnly, true),
-    prepare: async (stage) => {
+    prepare: async (stage, _mcp, launch) => {
       const command = await requireOpenCode()
       await clearMcpReadyFile(readyFile(stage))
-      return { command }
+      const home = launch.isolatedHistory ? await prepareIsolatedHistoryHome(stage.sessionsRoot, 'opencode') : undefined
+      return { command, env: opencodeHistoryEnv(home) }
     },
     ready: async (stage) => {
       if (!await mcpReadyWithin(readyFile(stage), MCP_WAIT_MS)) throw new Rejection('opencode-mcp-unavailable', 'OpenCode 未能加载 Antumi MCP，请检查 OpenCode 配置后重试')

@@ -13,11 +13,12 @@ import { sourceToolsOverCore } from './mcp-source-tools'
 import { pullRequestToolsOverCore } from './mcp-pull-request-tools'
 import { managementToolsOverCore } from './mcp-management-tools'
 import { askOwnsProcess, processGate } from './mcp-process-gate'
+import { compactSchema } from './mcp-schema'
 import readline from 'node:readline'
 import { readFile, stat } from 'node:fs/promises'
 import { extname, isAbsolute } from 'node:path'
 import { z } from 'zod'
-import { AgentKind, agentDescriptor, connectRpc, coreUrl, canDelegate, imageMarker, isPreviewImage, PREVIEW_EXTENSIONS, PREVIEW_FILES_MAX, PREVIEW_LAYOUTS, previewLayout, PreviewInput, SHOW_PREVIEW_TOOL, type ChatImage, type Conversation, type PreviewLayout, type RpcConnection } from '@antumi/protocol'
+import { AgentKind, agentDescriptor, connectRpc, MANAGEMENT_TOOL_GROUPS, managementToolsOff, type AntumiToolGroup, coreUrl, canDelegate, imageMarker, isPreviewImage, PREVIEW_EXTENSIONS, PREVIEW_FILES_MAX, PREVIEW_LAYOUTS, previewLayout, PreviewInput, SHOW_PREVIEW_TOOL, type ChatImage, type Conversation, type PreviewLayout, type RpcConnection } from '@antumi/protocol'
 import { readCoreEndpoint, antumiPaths } from '@antumi/protocol/node'
 import { AttachmentStore } from './attachment-store'
 import { BROWSER_ARGUMENTS, BROWSER_TOOL_SPECS, browserToolsOverCore, type BrowserTools, type ToolOutcome } from './mcp-browser-tools'
@@ -47,16 +48,14 @@ const PREVIEW_TOOL = {
   name: SHOW_PREVIEW_TOOL,
   title: '在对话里展示网页或图片',
   description:
-    '把磁盘上的文件直接展示在用户的对话里：HTML 或 SVG 渲染成页面，用户能看到、能点；' +
-    'PNG、JPEG、GIF、WebP 显示成图片，用户点开能放大。做完样稿、原型、图表，或截了图想让用户看时调用；中间产物不要调。' +
-    '一个文件用 path。几个相关的（改动前后、几种方案、一组截图）放进 files 一次展示，每个配一句 title；不要分开调多次，也不要自己把图拼成一张。' +
-    'layout 可选：compare 并排（2–4 张图）、tabs 一次一个来回切换、grid 缩略图网格；不填就按数量选。一组里有 HTML 时只能是 tabs。' +
-    '文件要已经写到磁盘上，用绝对路径。HTML 里可以用相对路径引用同目录的样式和图片；页面跟随用户的浅色/深色主题，不能访问网络。' +
-    '要给用户看截图就用它，不要只在回复里写文件路径。',
+    '在用户的对话里展示磁盘上的文件：HTML、SVG 渲染成页面，PNG、JPEG、GIF、WebP 显示成图片。做完样稿、原型、图表或截图要给用户看时调用，别只在回复里写路径；中间产物不调。' +
+    '一个文件用 path；几个相关的（改动前后、几种方案、一组截图）放进 files 一次展示，各配 title，不要分开调或自己拼图。' +
+    'layout：compare 并排（2–4 张图）、tabs 切换、grid 网格，不填按数量选；含 HTML 时只能 tabs。' +
+    '用已写到磁盘的绝对路径；HTML 可相对引用同目录的样式和图片，跟随用户的浅色/深色主题，不能联网。',
   inputSchema: {
     type: 'object',
     properties: {
-      path: { type: 'string', description: '一个文件时：文件的绝对路径，.html / .htm / .svg，或 .png / .jpg / .jpeg / .gif / .webp' },
+      path: { type: 'string', description: '一个文件时：文件的绝对路径' },
       files: {
         type: 'array',
         description: `几个文件时用它代替 path，最多 ${PREVIEW_FILES_MAX} 个，按给用户看的顺序`,
@@ -64,21 +63,20 @@ const PREVIEW_TOOL = {
           type: 'object',
           properties: {
             path: { type: 'string', description: '文件的绝对路径' },
-            title: { type: 'string', description: '这一个的说明，比如「改动前」「方案 A」' }
+            title: { type: 'string', description: '这一个的说明，如「改动前」「方案 A」' }
           },
-          required: ['path'],
-          additionalProperties: false
+          required: ['path']
         },
-        minItems: 1,
         maxItems: PREVIEW_FILES_MAX
       },
       title: { type: 'string', description: '给用户看的标题，可选' },
-      layout: { type: 'string', enum: [...PREVIEW_LAYOUTS], description: '几个文件怎么排，可选：compare 并排、tabs 切换、grid 网格' }
-    },
-    additionalProperties: false
+      layout: { type: 'string', enum: [...PREVIEW_LAYOUTS] }
+    }
   },
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
 } as const
+
+const previewDirectoryText = (directory: string) => `本会话的产物目录：${directory}。要给用户看的样稿、截图写到这里，再用 path 或 files 展示。`
 
 export type McpTools = {
   planOnly?: boolean
@@ -156,14 +154,13 @@ type ToolEntry = { spec: object & { name: string }; run(args: Record<string, unk
 function toolTable({ preview, previewDirectory, browser, bookmarks, images, videos, terminal, history, squad, agents, work, tasks, askCaller, teams, management, stepProgress, todo, memory, pullRequests, source, planOnly }: McpTools): ToolEntry[] {
   const entries: ToolEntry[] = [
     {
-      spec: previewDirectory ? {
-        ...PREVIEW_TOOL,
-        description: `${PREVIEW_TOOL.description} 预览产物可写入本会话的产物目录 ${previewDirectory}。也可以展示会话内的项目文件。会话外的文件需要用户在预览卡片上明确授权。`
-      } : PREVIEW_TOOL,
+      // The directory goes in the description: not every host shows a server's instructions.
+      spec: previewDirectory ? { ...PREVIEW_TOOL, description: `${PREVIEW_TOOL.description}样稿写到本会话的产物目录 ${previewDirectory}；会话外的文件要用户在预览卡片上授权。` } : PREVIEW_TOOL,
       run: async (raw) => {
         const args = PreviewInput.safeParse(raw)
         if (!args.success) return textResult(`path 需要是文件的绝对路径；files 是 1–${PREVIEW_FILES_MAX} 个 { path, title }。`, true)
         const { path, files, layout } = args.data
+        if (previewDirectory && !path && !files) return textResult(previewDirectoryText(previewDirectory))
         if (Boolean(path) === Boolean(files)) return textResult('path 和 files 二选一：一个文件用 path，几个用 files。', true)
         // A stored picture rides along as a marker, which the agent's driver turns into the call's image.
         const withImages = (text: string, images: readonly (ChatImage | null | void)[]) =>
@@ -248,9 +245,12 @@ function toolTable({ preview, previewDirectory, browser, bookmarks, images, vide
   return entries
 }
 
+// Hand-written schemas are compacted as the Zod-made ones are (see mcpInputSchema).
+const advertised = (spec: ToolEntry['spec']) => ('inputSchema' in spec ? { ...spec, inputSchema: compactSchema(spec.inputSchema) } : spec)
+
 export function createMcpHandler(tools: McpTools) {
   const table = toolTable(tools)
-  const specs = table.map((entry) => entry.spec)
+  const specs = table.map((entry) => advertised(entry.spec))
   return async (line: string): Promise<McpResponse | null> => {
     let raw: unknown
     try {
@@ -375,7 +375,8 @@ export function needsStepChecklist(scope: { agent: string; discussion?: boolean 
   return agent.success && Boolean(agentDescriptor(agent.data).mcpStepChecklist)
 }
 
-export async function serveMcp(home: string | undefined, conversationId?: string, planOnly = false, initialized?: () => Promise<void>, history = false, todos = true, listed?: () => Promise<void>): Promise<void> {
+// off: the groups of tools the user turned off, neither listed nor built.
+export async function serveMcp(home: string | undefined, conversationId?: string, planOnly = false, initialized?: () => Promise<void>, history = false, todos = true, listed?: () => Promise<void>, off: readonly AntumiToolGroup[] = []): Promise<void> {
   const withCore = async <T>(work: (rpc: RpcConnection) => Promise<T>): Promise<T> => {
     const endpoint = await readCoreEndpoint(home)
     if (!endpoint) {
@@ -405,10 +406,13 @@ export async function serveMcp(home: string | undefined, conversationId?: string
   const previewDirectory = conversationId && scope?.features.includes('scoped-agent-previews')
     ? await withCore((rpc) => rpc.call('previews.directory', { conversationId }))
     : null
+  // Managing Antumi goes by kind (saved agents, teams, routines…); with every kind off, core is not even asked.
+  const managementOff = managementToolsOff(off)
+  const manages = MANAGEMENT_TOOL_GROUPS.some((group) => !off.includes(group))
   const handle = createMcpHandler({
     planOnly: planOnly || scope?.readOnly,
     ...(conversationId ? { gate: processGate(() => withCore((rpc) => askOwnsProcess(rpc, conversationId, process.pid))) } : {}),
-    ...(conversationId ? { management: await managementToolsOverCore(withCore, conversationId, planOnly) } : {}),
+    ...(conversationId && manages ? { management: (await managementToolsOverCore(withCore, conversationId, planOnly)).filter((entry) => !managementOff.has(entry.spec.name)) } : {}),
     ...(conversationId && scope?.run ? { squad: squadToolsOverCore(withCore, conversationId, scope.run) } : {}),
     ...(conversationId && scope?.delegate && scope.features.includes('squad-calls') ? { teams: teamToolsOverCore(withCore, conversationId, scope.features) } : {}),
     ...(conversationId && scope?.delegate ? { agents: agentToolsOverCore(withCore, conversationId, scope.features) } : {}),
@@ -421,15 +425,15 @@ export async function serveMcp(home: string | undefined, conversationId?: string
       ? { preview: scopedPreview(withCore, attachments, conversationId), previewDirectory: previewDirectory.path }
       : { preview: storingPreview(attachments) }),
     ...(conversationId ? {
-      browser: browserToolsOverCore(withCore, conversationId, attachments),
-      bookmarks: bookmarkToolsOverCore(withCore),
+      // Bookmarks are addresses for the browser, so they go with it.
+      ...(off.includes('browser') ? {} : { browser: browserToolsOverCore(withCore, conversationId, attachments), bookmarks: bookmarkToolsOverCore(withCore) }),
       ...(drawsWithWorkbuddy(scope) ? { images: imageToolsOverCore(withCore, conversationId, attachments) } : {}),
       ...(filmsWithWorkbuddy(scope) ? { videos: videoToolsOverCore(withCore, conversationId) } : {}),
-      terminal: terminalToolsOverCore(withCore, conversationId),
+      ...(off.includes('terminal') ? {} : { terminal: terminalToolsOverCore(withCore, conversationId) }),
       ...(needsStepChecklist(scope) ? { stepProgress: stepProgressTools() } : {}),
       ...(todos && scope?.todos !== false ? { todo: todoToolsOverCore(withCore, conversationId) } : {}),
       ...(scope?.memory ? { memory: memoryToolsOverCore(withCore, conversationId) } : {}),
-      ...(scope?.features.includes('pull-requests') ? { pullRequests: pullRequestToolsOverCore(withCore, conversationId) } : {}),
+      ...(scope?.features.includes('pull-requests') && !off.includes('pullRequests') ? { pullRequests: pullRequestToolsOverCore(withCore, conversationId) } : {}),
       ...(scope?.writeback ? { source: sourceToolsOverCore(withCore, conversationId, { tasks: scope.hubTasks, audience: scope.audience }) } : {})
     } : {}),
     ...(history ? { history: historyToolsOverCore(withCore, conversationId ?? null) } : {})

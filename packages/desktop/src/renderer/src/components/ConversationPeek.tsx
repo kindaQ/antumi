@@ -8,6 +8,7 @@ import { getLocale, t } from '../i18n'
 import { agentLabel } from '../labels'
 import { conversationActivity } from '../work-activity'
 import { AgentIcon } from './icons'
+import { ProfileAvatar } from './AgentAvatar'
 import { DiscussionMemberMark } from './DiscussionMemberMark'
 import { ContextUsage } from './ContextUsage'
 import { projectName } from './ProjectPicker'
@@ -116,7 +117,7 @@ export function ConversationPeek({ conversation, row }: { conversation: Conversa
       <dl>
         <dt>{t('ConversationPeek.agent')}</dt>
         <dd className="conversation-peek-agent">
-          <AgentIcon agent={conversation.agent} />
+          {conversation.profile ? <ProfileAvatar profile={conversation.profile} /> : <AgentIcon agent={conversation.agent} />}
           <span>{[agentLabel(conversation.agent), conversation.profile?.name, model].filter(Boolean).join(' · ')}</span>
         </dd>
         <dt>{t('ConversationPeek.status')}</dt>

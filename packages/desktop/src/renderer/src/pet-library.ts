@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { create } from 'zustand'
 import {
+  codexSpritesheetFile,
   isCodexPetResource,
   PetCatalog,
   PetManifest,
@@ -114,9 +115,12 @@ function resources(rpc: RpcConnection): PetResourceCache {
     cache = new PetResourceCache(async (key) => {
       const id = key.split('@')[0] ?? ''
       const data = await rpc.call('pets.read', { id })
-      const url = (base64: string) => URL.createObjectURL(new Blob([base64ToBytes(base64)], { type: 'image/webp' }))
+      const url = (base64: string, type = 'image/webp') => URL.createObjectURL(new Blob([base64ToBytes(base64)], { type }))
       if (isCodexPetResource(data)) {
-        return { format: 'codex', manifest: data.manifest, spritesheet: url(data.assets['spritesheet.webp']) }
+        const assetName = codexSpritesheetFile(data.manifest)
+        const base64 = (data.assets as Record<string, string>)[assetName] ?? ''
+        const mimeType = assetName === 'spritesheet.png' ? 'image/png' : 'image/webp'
+        return { format: 'codex', manifest: data.manifest, spritesheet: url(base64, mimeType) }
       }
       const { manifest, assets } = data
       return {

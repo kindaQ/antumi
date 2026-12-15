@@ -1,3 +1,6 @@
+import os from 'node:os'
+import path from 'node:path'
+import { copyHistorySettings, prepareIsolatedHistoryHome } from '../isolated-history'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { ChatCatalog } from '@antumi/protocol'
@@ -45,7 +48,21 @@ export async function requireHermes(): Promise<string> {
   return command
 }
 
+export function hermesHome(env = process.env, home = os.homedir()): string {
+  return env.HERMES_HOME || (process.platform === 'win32'
+    ? path.join(env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'hermes')
+    : path.join(home, '.hermes'))
+}
+
+export async function prepareHermesHistory(sessionsRoot: string): Promise<Record<string, string>> {
+  const home = await prepareIsolatedHistoryHome(sessionsRoot, 'hermes')
+  await copyHistorySettings(hermesHome(), home, ['.env', 'config.yaml', 'SOUL.md', 'AGENTS.md'])
+  return { HERMES_HOME: home }
+}
+
 // Session creation lists configured models and modes without sending anything to the model.
-export async function hermesCatalog(cwd: string): Promise<ChatCatalog | null> {
-  return probeChatCatalog(new AcpDriver(hermesDialect, 'catalog', { cwd, extraDirs: [], resume: null }), { command: await requireHermes(), args: ['acp'] }, cwd, undefined, 'hermes')
+export async function hermesCatalog(cwd: string, _account?: unknown, isolatedHistory = false): Promise<ChatCatalog | null> {
+  const command = await requireHermes()
+  const env = isolatedHistory ? await prepareHermesHistory(cwd) : undefined
+  return probeChatCatalog(new AcpDriver(hermesDialect, 'catalog', { cwd, extraDirs: [], resume: null }), { command, args: ['acp'], env }, cwd, undefined, 'hermes')
 }

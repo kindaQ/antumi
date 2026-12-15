@@ -1,26 +1,33 @@
-import { Fragment, createContext, useContext, useEffect, useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react'
-import { ActivityIndicator, Animated, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native'
+import { Fragment, createContext, memo, useContext, useEffect, useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react'
+import { useReducedMotion } from 'react-native-reanimated'
+import { ActivityIndicator, Animated, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions, type ScrollViewProps } from 'react-native'
 import {
-  Brain, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleX, Clock, FilePen, FileText, Gauge, Globe, Hand, Info, ListChecks, RotateCcw, Search, ShieldQuestion, Terminal, Users, Wrench,
+  Brain, ChevronDown, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleX, Clock, FilePen, FileText, Gauge, Globe, Hand, Info, ListChecks, RotateCcw, Search, Shield, Terminal, Users, Wrench,
   type LucideIcon
 } from 'lucide-react-native'
 import {
   CONTEXT_COMPACTED, agentDescriptor, agentResultCallIds, browserToolKind, commandExitCode, deliveredResults, diffCounts, formatTokens, isCommandTool, isPlanApproval, isPreviewTool, isSubagent,
   isTerminalRunTool, parseHandoffMessage, parseQuotes, shouldShowTurnPerformance, subagentBrief, terminalToolKind, toolDisplayStatus, toolRunStatus, withoutMessageNotes,
-  type AgentKind, type ChatDecision, type ChatDiff, type ChatImage, type ChatItem, type ChatPermissionMode, type ChatQuestion, type Conversation
+  type AgentKind, type ChatDecision, type ChatTodo, type ChatDiff, type ChatImage, type ChatItem, type ChatPermissionMode, type ChatQuestion, type Conversation
 } from '@antumi/protocol'
 import { readableNotice, turnMetricValues, turnPerformanceText, turnRequestLines, turnText, usageLimitText, workedFor } from '../chat-text'
 import { parseDiffLines } from '../diff-lines'
+import { dockFolded } from '../dock-fold'
 import { strings, t } from '../i18n'
 import { agentName, isCommandRequest, modeName, relativePath } from '../labels'
 import { canOperate, computerOf, discardImageUri, imageUri, respond, retryTurn, useSession, viewsOnly } from '../session'
 import { runSummary, toolDetail, toolLabel } from '../tool-labels'
 import { mono, radius, space, type, useTheme } from '../theme'
-import { AgentMark } from './agent-mark'
+import { elapsed } from '../conversation-rows'
 import { ImageViewer } from './image-viewer'
+import { CommandBlock } from './command-block'
 import { Markdown } from './markdown'
-import { Button, confirmTap } from './ui'
+import { KeyboardController } from 'react-native-keyboard-controller'
+import { Button, confirmTap, tap, useKeyboardHeight } from './ui'
+import { useNow } from './quota'
+import { StatusGlyph } from './status-glyph'
 import { fileSizeLabel, textWithoutUploadedFiles, uploadedFiles, type UploadedFile } from '../uploaded-files'
+import { messageBlocks } from '../message-quotes'
 
 // The conversation's project folders, so paths in the chat read from there.
 export const ProjectRoots = createContext<readonly string[]>([])
@@ -91,7 +98,7 @@ export function ChatFileCard({ file, width = 220 }: { file: UploadedFile; width?
 
 // What the user said, as they said it: a handoff's own note, the quotes it opens with as cards,
 // and the rest in the bubble. Results core brings back from delegations read as their own card.
-export function UserMessage({ item, agent }: { item: Extract<ChatItem, { kind: 'user' }>; agent: AgentKind }) {
+export const UserMessage = memo(function UserMessage({ item, agent }: { item: Extract<ChatItem, { kind: 'user' }>; agent: AgentKind }) {
   const theme = useTheme()
   if (agentResultCallIds(item).length > 0) return <DelegationResults item={item} />
   const files = uploadedFiles(item.references)
@@ -112,13 +119,17 @@ export function UserMessage({ item, agent }: { item: Extract<ChatItem, { kind: '
         </View>
       ))}
       {body ? (
-        <View style={[styles.bubble, { backgroundColor: theme.userBubble }]}>
-          <Text selectable style={[type.body, { color: theme.text }]}>{body}</Text>
+        <View style={[styles.bubble, styles.bubbleBlocks, { backgroundColor: theme.userBubble }]}>
+          {messageBlocks(body).map((block, index) => block.kind === 'quote' ? (
+            <View key={index} style={[styles.bubbleQuote, { borderLeftColor: theme.borderStrong }]}>
+              <Text selectable style={[type.secondary, { color: theme.textMuted }]}>{block.text}</Text>
+            </View>
+          ) : <Text key={index} selectable style={[type.body, { color: theme.text }]}>{block.text}</Text>)}
         </View>
       ) : null}
     </View>
   )
-}
+})
 
 // What delegated agents sent back, folded to one line: each one's name, how it ended and its report.
 function DelegationResults({ item }: { item: Extract<ChatItem, { kind: 'user' }> }) {
@@ -128,12 +139,11 @@ function DelegationResults({ item }: { item: Extract<ChatItem, { kind: 'user' }>
   const results = deliveredResults(item.text)
   const states: Record<string, string> = strings.delegationStates
   return (
-    <View style={[styles.steps, { borderColor: theme.border }]}>
-      <Pressable onPress={() => setOpen(!open)} style={styles.stepRow}>
-        <Users size={15} color={theme.textMuted} strokeWidth={2} />
-        <Text style={[type.secondary, styles.stepName, styles.flexShrink, { color: theme.text }]} numberOfLines={1}>{count > 1 ? t('delegationsReceived', { count }) : t('delegationReceived')}</Text>
-        <View style={styles.flex} />
-        {open ? <ChevronDown size={15} color={theme.textMuted} /> : <ChevronRight size={15} color={theme.textMuted} />}
+    <View>
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} onPress={() => setOpen(!open)} style={styles.stepRow}>
+        <View style={styles.glyph}><Users size={16} color={theme.text3} strokeWidth={1.9} /></View>
+        <Text style={[type.secondary, styles.stepText, { color: theme.textMuted }]} numberOfLines={1}>{count > 1 ? t('delegationsReceived', { count }) : t('delegationReceived')}</Text>
+        {open ? <ChevronDown size={14} color={theme.text3} /> : <ChevronRight size={14} color={theme.text3} />}
       </Pressable>
       {open ? (
         <View style={styles.toolBody}>
@@ -145,16 +155,6 @@ function DelegationResults({ item }: { item: Extract<ChatItem, { kind: 'user' }>
           ))}
         </View>
       ) : null}
-    </View>
-  )
-}
-
-export function TurnHead({ agent }: { agent: AgentKind }) {
-  const theme = useTheme()
-  return (
-    <View style={styles.turnHead}>
-      <View style={[styles.turnMark, { backgroundColor: theme.raised }]}><AgentMark agent={agent} size={13} color={theme.text} /></View>
-      <Text style={[type.caption, styles.turnName, { color: theme.textMuted }]}>{agentName(agent)}</Text>
     </View>
   )
 }
@@ -272,12 +272,15 @@ function ToolLine({ tool }: { tool: Tool }) {
   const exit = commandExitCode(tool)
   const details = subagent || Boolean(tool.input || tool.output || tool.diffs.length > 0 || (exit !== null && exit !== 0))
   const stopped = tool.stopReason === 'timeLimit' ? t('stoppedAtLimit') : tool.stopReason === 'user' ? t('stoppedByYou') : null
+  const detail = relative(toolDetail(tool, agents))
   return (
     <View>
-      <Pressable disabled={!details} onPress={() => setOpen(!open)} style={styles.stepRow}>
-        <Icon size={15} color={toolDisplayStatus(tool) === 'failed' ? theme.danger : theme.textMuted} strokeWidth={2} />
-        <Text style={[type.secondary, styles.stepName, styles.flexShrink, { color: theme.text }]} numberOfLines={1}>{kind ? `${toolLabel(tool.name, tool.display)} · ${kind}` : toolLabel(tool.name, tool.display)}</Text>
-        <Text style={[type.secondary, styles.stepDetail, { color: theme.textMuted }]} numberOfLines={1}>{relative(toolDetail(tool, agents))}</Text>
+      <Pressable accessibilityRole={details ? 'button' : undefined} accessibilityState={details ? { expanded: open } : undefined} disabled={!details} onPress={() => setOpen(!open)} style={styles.stepRow}>
+        <View style={styles.glyph}><Icon size={16} color={toolDisplayStatus(tool) === 'failed' ? theme.danger : theme.text3} strokeWidth={1.9} /></View>
+        <Text style={[type.secondary, styles.stepText, { color: theme.textMuted }]} numberOfLines={1}>
+          {kind ? `${toolLabel(tool.name, tool.display)} · ${kind}` : toolLabel(tool.name, tool.display)}
+          {detail ? <Text style={{ color: theme.text3 }}> {detail}</Text> : null}
+        </Text>
         <ToolTrail tool={tool} />
       </Pressable>
       {stopped ? <Text style={[type.caption, styles.stopped, { color: theme.waiting }]}>{stopped}</Text> : null}
@@ -295,40 +298,40 @@ function ToolLine({ tool }: { tool: Tool }) {
 
 // A run of tool calls: one line when it is one call, else folded behind what the run did ("读取 3 个
 // 文件，运行 2 个命令"), or what the running call says it does.
-export function ToolGroup({ tools }: { tools: readonly Tool[] }) {
+export const ToolGroup = memo(function ToolGroup({ tools }: { tools: readonly Tool[] }) {
   const theme = useTheme()
   const [open, setOpen] = useState(false)
-  if (tools.length === 1) return <View style={[styles.steps, { borderColor: theme.border }]}><ToolLine tool={tools[0]!} /></View>
+  if (tools.length === 1) return <ToolLine tool={tools[0]!} />
   const run = toolRunStatus(tools)
   const headline = tools.find((tool) => tool.status === 'running')?.description ?? runSummary(tools)
   const counters = [run.failed ? t('runFailed', { count: run.failed }) : null, run.denied ? t('runDenied', { count: run.denied }) : null, run.interrupted ? t('runInterrupted', { count: run.interrupted }) : null].filter(Boolean).join(' · ')
   return (
-    <View style={[styles.steps, { borderColor: theme.border }]}>
-      <Pressable onPress={() => setOpen(!open)} style={styles.stepRow}>
-        {open ? <ChevronDown size={15} color={theme.textMuted} /> : <ChevronRight size={15} color={theme.textMuted} />}
-        <Text style={[type.secondary, styles.stepDetail, { color: theme.text }]} numberOfLines={1}>{headline}</Text>
+    <View>
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} onPress={() => setOpen(!open)} style={styles.stepRow}>
+        <View style={styles.glyph}>{open ? <ChevronDown size={16} color={theme.text3} /> : <ChevronRight size={16} color={theme.text3} />}</View>
+        <Text style={[type.secondary, styles.stepText, { color: theme.textMuted }]} numberOfLines={1}>{headline}</Text>
         {counters ? <Text style={[type.micro, { color: run.failed ? theme.danger : theme.textMuted }]}>{counters}</Text> : null}
         {run.status === 'running' ? <ActivityIndicator size="small" color={theme.text3} /> : null}
       </Pressable>
       {open ? tools.map((tool) => <ToolLine key={`${tool.stageId}/${tool.id}`} tool={tool} />) : null}
     </View>
   )
-}
+})
 
-export function ReasoningLine({ item }: { item: Extract<ChatItem, { kind: 'reasoning' }> }) {
+export const ReasoningLine = memo(function ReasoningLine({ item }: { item: Extract<ChatItem, { kind: 'reasoning' }> }) {
   const theme = useTheme()
   const [open, setOpen] = useState(false)
   return (
-    <Pressable onPress={() => setOpen(!open)} style={styles.reasoning}>
-      <View style={styles.reasoningHead}>
-        <Brain size={14} color={theme.text3} />
-        <Text style={[type.caption, { color: theme.text3 }]}>{t('thinking')}</Text>
+    <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} onPress={() => setOpen(!open)}>
+      <View style={styles.stepRow}>
+        <View style={styles.glyph}><Brain size={16} color={theme.text3} strokeWidth={1.9} /></View>
+        <Text style={[type.secondary, { color: theme.text3 }]}>{t('thinking')}</Text>
         {open ? <ChevronDown size={14} color={theme.text3} /> : <ChevronRight size={14} color={theme.text3} />}
       </View>
-      {open ? <Text selectable style={[type.secondary, { color: theme.textMuted }]}>{item.text}</Text> : null}
+      {open ? <Text selectable style={[type.secondary, styles.indented, { color: theme.textMuted }]}>{item.text}</Text> : null}
     </Pressable>
   )
-}
+})
 
 function resolutionText(resolution: Approval['resolution'] | Question['resolution']): string {
   return resolution === 'allowed' ? t('allowed') : resolution === 'allowedForSession' ? t('allowForSession') : resolution === 'denied' ? t('denied') : resolution === 'answered' ? t('answered') : t('cancelled')
@@ -343,40 +346,103 @@ export function RequestLine({ item }: { item: Approval | Question }) {
   const Icon = open ? Hand : item.resolution === 'denied' || item.resolution === 'cancelled' ? CircleX : CircleCheck
   const color = open ? theme.waiting : item.resolution === 'denied' || item.resolution === 'cancelled' ? theme.textMuted : theme.success
   return (
-    <View style={[styles.requestLine, { backgroundColor: open ? theme.waitingSoft : 'transparent', borderColor: open ? 'transparent' : theme.border }]}>
-      <Icon size={15} color={color} />
-      <Text style={[type.secondary, styles.flex, { color: open ? theme.text : theme.textMuted }]} numberOfLines={2}>{title}</Text>
+    <View style={styles.stepRow}>
+      <View style={styles.glyph}><Icon size={16} color={color} strokeWidth={1.9} /></View>
+      <Text style={[type.secondary, styles.stepText, { color: open ? theme.text : theme.textMuted }]} numberOfLines={2}>{title}</Text>
       <Text style={[type.micro, { color }]}>{open ? t('waitingShort') : resolutionText(item.resolution)}</Text>
     </View>
   )
 }
 
 function decisionText(decision: ChatDecision): string {
-  return decision === 'allow' ? t('allow') : decision === 'allowForSession' ? t('allowForSession') : t('deny')
+  return decision === 'allow' ? t('allowOnce') : decision === 'allowForSession' ? t('allowForSession') : t('deny')
 }
 
-// The open approval, docked above the composer: what is asked, then its answers.
-// What a request says, scrolling once it is taller than half the screen, so the answer below it
-// stays in reach however long the questions or the plan run.
+// What a request says, scrolling once it is taller than its share of the screen, so the answer below
+// it stays in reach however long the questions or the plan run.
 type DockScroll = ComponentRef<typeof ScrollView>
 
-function DockBody({ children, ref }: { children: ReactNode; ref?: Ref<DockScroll> }) {
+function DockBody({ children, ref, measure }: { children: ReactNode; ref?: Ref<DockScroll>; measure: DockMeasure }) {
   const { height } = useWindowDimensions()
   return (
-    <ScrollView ref={ref} style={[styles.dockBody, { maxHeight: height * 0.5 }]} contentContainerStyle={styles.dockBodyContent} nestedScrollEnabled keyboardShouldPersistTaps="handled">
+    // With the keyboard up the card can fill all the room above the composer, leaving no chat to drag:
+    // on iOS, which has no back key, dragging the card puts the keyboard away instead.
+    <ScrollView ref={ref} {...measure} style={[styles.dockBody, { maxHeight: height * 0.4 }]} contentContainerStyle={styles.dockBodyContent} nestedScrollEnabled keyboardShouldPersistTaps="handled"
+      keyboardDismissMode={Platform.OS === 'ios' ? 'on-drag' : 'none'}>
       {children}
     </ScrollView>
   )
 }
 
-export function ApprovalDock({ item, conversation }: { item: Approval; conversation: Conversation }) {
+// The card floating over the composer while a request waits: its kicker, what it asks, its answers.
+export function DockCard({ children }: { children: ReactNode }) {
+  const theme = useTheme()
+  return <View style={[styles.dock, { backgroundColor: theme.surface, borderColor: theme.border, shadowColor: theme.shadow }]}>{children}</View>
+}
+
+type DockMeasure = Pick<ScrollViewProps, 'onLayout' | 'onContentSizeChange'>
+
+// Folds the card when the room its body is given cannot show the request (see dock-fold); measure
+// goes on its DockBody. typing: in a field of the card's own, which must stay in view instead.
+// whole: an approval, which is shown in full or not at all (dock-fold's DockRoom.whole).
+function useDockFolded(typing = false, whole = false): { folded: boolean; measure: DockMeasure } {
+  const { height, fontScale } = useWindowDimensions()
+  const keyboard = useKeyboardHeight()
+  const [body, setBody] = useState<number | null>(null)
+  const [content, setContent] = useState<number | null>(null)
+  const [latched, setLatched] = useState(false)
+  const folded = dockFolded({ keyboard, window: height, fontScale, typing, whole, body, content, folded: latched })
+  // Remembered from render to render; set while rendering, React re-renders at once.
+  if (folded !== latched) setLatched(folded)
+  return {
+    folded,
+    measure: { onLayout: (event) => setBody(event.nativeEvent.layout.height), onContentSizeChange: (_width, next) => setContent(next) }
+  }
+}
+
+// A folded card: what kind of request and what it asks, on one line; tapped, the keyboard goes and
+// the card opens in full again.
+function FoldedDock({ icon, label, summary }: { icon: ReactNode; label: string; summary: string }) {
+  const theme = useTheme()
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={`${label} · ${summary}`} accessibilityState={{ expanded: false }} onPress={() => { tap(); void KeyboardController.dismiss() }}
+      style={[styles.dock, styles.dockFolded, { backgroundColor: theme.surface, borderColor: theme.border, shadowColor: theme.shadow }]}>
+      {icon}
+      <Text style={[type.sectionLabel, { color: theme.waiting }]}>{label}</Text>
+      <Text style={[type.secondary, styles.flex, { color: theme.text }]} numberOfLines={1}>{summary}</Text>
+      <ChevronUp size={16} color={theme.text3} />
+    </Pressable>
+  )
+}
+
+// "需要你确认 · 1/3": what kind of request, and where it stands among those open.
+function DockKicker({ icon, label, open }: { icon: ReactNode; label: string; open?: number }) {
+  const theme = useTheme()
+  return (
+    <View style={styles.kicker}>
+      {icon}
+      <Text style={[type.sectionLabel, { color: theme.waiting }]}>{open && open > 1 ? `${label} · 1/${open}` : label}</Text>
+    </View>
+  )
+}
+
+// The open approval, docked above the composer: what is asked, deny and the plain allow side by side,
+// the lasting allows as links under them.
+// The call an approval asks about, where this chat has it.
+export function approvalTool(items: readonly ChatItem[], item: Approval): Tool | undefined {
+  return item.toolItemId ? items.find((each): each is Tool => each.kind === 'tool' && each.id === item.toolItemId && each.stageId === item.stageId) : undefined
+}
+
+// tool: the call it asks about, whose input holds the whole command where the title has only its
+// first line.
+export function ApprovalDock({ item, tool, conversation }: { item: Approval; tool: Tool | undefined; conversation: Conversation }) {
   const theme = useTheme()
   const relative = useRelative()
   const command = isCommandRequest(item.tool)
   // A command reads as code under what the agent says it does; a file approval's detail is
   // often the file's name again.
   const title = command && item.detail ? item.detail : relative(item.title)
-  const code = command ? relative(item.title) : item.detail && !title.endsWith(item.detail.trim()) ? relative(item.detail) : null
+  const code = command ? relative(tool?.input ?? item.title) : item.detail && !title.endsWith(item.detail.trim()) ? relative(item.detail) : null
   const [busy, setBusy] = useState<string | null>(null)
   const plan = isPlanApproval(item)
   const modes = (item.runModes ?? []).filter((mode): mode is ChatPermissionMode => typeof mode === 'string')
@@ -384,49 +450,58 @@ export function ApprovalDock({ item, conversation }: { item: Approval; conversat
   const options = item.choices?.length
     ? item.choices.map((choice) => ({ key: choice.id, label: choice.label ?? decisionText(choice.decision), decision: choice.decision, choice: choice.id }))
     : item.decisions.map((decision) => ({ key: decision, label: decisionText(decision), decision, choice: undefined }))
-  // The plain allow leads; a lasting one is offered beside it, and deny stays quiet.
   const allows = options.filter((option) => option.decision !== 'deny')
   const denies = options.filter((option) => option.decision === 'deny')
+  const primary = allows[0]
+  const deny = denies[0]
+  const links = [...allows.slice(1), ...denies.slice(1)]
   const answer = async (key: string, decision: ChatDecision, choice?: string) => {
     confirmTap()
     setBusy(key)
     await respond(conversation.id, item.requestId, decision, { ...(choice ? { choice } : {}), ...(plan && mode && decision !== 'deny' ? { mode } : {}) })
     setBusy(null)
   }
+  const open = conversation.chat?.request?.requestId === item.requestId ? conversation.chat.request.open : undefined
+  const { folded, measure } = useDockFolded(false, true)
+  if (folded) return <FoldedDock icon={<Shield size={14} color={theme.waiting} strokeWidth={2.2} />} label={t('needsApproval')} summary={title} />
   return (
-    <View style={[styles.dock, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-      <DockBody>
-        <View style={styles.dockHead}>
-          <View style={[styles.dockIcon, { backgroundColor: theme.waitingSoft }]}><ShieldQuestion size={16} color={theme.waiting} /></View>
-          <Text style={[type.caption, styles.dockLabel, { color: theme.waiting }]}>{t('needsApproval')}</Text>
-        </View>
+    <DockCard>
+      <DockBody measure={measure}>
+        <DockKicker icon={<Shield size={14} color={theme.waiting} strokeWidth={2.2} />} label={t('needsApproval')} open={open} />
         <Text style={[type.rowTitle, { color: theme.text }]} numberOfLines={3}>{title}</Text>
         {plan && item.detail ? (
           // A plan is the agent's Markdown, read in full before it runs.
-          <View style={[styles.plan, { backgroundColor: theme.codeBg }]}>
+          <View style={[styles.plan, { backgroundColor: theme.raised }]}>
             <Markdown text={item.detail} />
           </View>
-        ) : code ? <Text style={[styles.outputText, styles.detail, { color: command ? theme.text : theme.textMuted, backgroundColor: theme.codeBg }]} numberOfLines={8}>{code}</Text> : null}
-        {item.reason ? <Text style={[type.caption, { color: theme.textMuted }]}>{item.reason}</Text> : null}
+        ) : code && command ? <CommandBlock command={code} lines={4} />
+          : code ? <Text style={[styles.code, { color: theme.textMuted, backgroundColor: theme.raised }]} numberOfLines={8}>{code}</Text> : null}
         {canOperate() && plan && modes.length > 0 ? (
           <View style={styles.chips}>
             {modes.map((each) => (
-              <Pressable key={each} onPress={() => setMode(each)} style={[styles.chip, { backgroundColor: each === mode ? theme.accentSoft : theme.raised }]}>
-                <Text style={[type.caption, { color: each === mode ? theme.accent : theme.text, fontWeight: '600' }]}>{modeName(conversation.agent, each)}</Text>
+              <Pressable key={each} accessibilityRole="button" accessibilityState={{ selected: each === mode }} onPress={() => setMode(each)} style={[styles.chip, { backgroundColor: each === mode ? theme.primary : theme.raised }]}>
+                <Text style={[type.caption, { color: each === mode ? theme.primaryText : theme.text, fontWeight: '600' }]}>{modeName(conversation.agent, each)}</Text>
               </Pressable>
             ))}
           </View>
         ) : null}
       </DockBody>
+      {/* Out of the scrolling part, so the warning is never half cut off above the answers. */}
+      {item.reason ? <Text style={[type.caption, { color: theme.textMuted }]}>{item.reason}</Text> : null}
       {canOperate() ? (
         <>
-          {allows[0] ? <Button label={allows[0].label} kind="primary" wide busy={busy === allows[0].key} onPress={() => void answer(allows[0]!.key, allows[0]!.decision, allows[0]!.choice)} /> : null}
-          <View style={styles.dockActions}>
-            {[...allows.slice(1), ...denies].map((option) => <Button key={option.key} label={option.label} kind="secondary" busy={busy === option.key} onPress={() => void answer(option.key, option.decision, option.choice)} style={styles.dockButton} />)}
+          <View style={styles.dockButtons}>
+            {deny ? <Button label={deny.label} busy={busy === deny.key} disabled={busy !== null && busy !== deny.key} onPress={() => void answer(deny.key, deny.decision, deny.choice)} style={styles.flex} /> : null}
+            {primary ? <Button label={primary.label} kind="primary" busy={busy === primary.key} disabled={busy !== null && busy !== primary.key} onPress={() => void answer(primary.key, primary.decision, primary.choice)} style={styles.flex} /> : null}
           </View>
+          {links.map((option) => (
+            <Pressable key={option.key} accessibilityRole="button" disabled={busy !== null} hitSlop={6} onPress={() => void answer(option.key, option.decision, option.choice)} style={styles.dockLink}>
+              {busy === option.key ? <ActivityIndicator size="small" color={theme.accent} /> : <Text style={[type.rowSub, styles.strong, { color: option.decision === 'deny' ? theme.danger : theme.accent }]}>{option.label}</Text>}
+            </Pressable>
+          ))}
         </>
       ) : viewsOnly() ? <Text style={[type.caption, { color: theme.textMuted }]}>{t('viewOnly')}</Text> : null}
-    </View>
+    </DockCard>
   )
 }
 
@@ -434,6 +509,8 @@ export function QuestionDock({ item, conversation }: { item: Question; conversat
   const theme = useTheme()
   const [picked, setPicked] = useState<Record<string, string[]>>({})
   const [busy, setBusy] = useState(false)
+  const [typing, setTyping] = useState(false)
+  const { folded, measure } = useDockFolded(typing)
   const body = useRef<DockScroll>(null)
   const tops = useRef<Record<string, number>>({})
   const typed = (question: ChatQuestion) => question.freeTextField ? picked[question.freeTextField]?.[0] ?? '' : ''
@@ -481,10 +558,13 @@ export function QuestionDock({ item, conversation }: { item: Question; conversat
   // Asked in passing, a question with nothing to pick is answered by a message from the composer,
   // so the dock only shows it in full.
   const unpickable = item.questions.some((question) => question.options.length === 0 && !question.freeTextField)
+  const open = conversation.chat?.request?.requestId === item.requestId ? conversation.chat.request.open : undefined
+  if (folded) return <FoldedDock icon={<StatusGlyph status="waiting" />} label={t('asksYou')} summary={item.questions[0]?.question ?? ''} />
   return (
-    <View style={[styles.dock, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+    <DockCard>
+      <DockKicker icon={<StatusGlyph status="waiting" />} label={t('asksYou')} open={open} />
       {item.async ? <Text style={[type.caption, { color: theme.textMuted }]}>{t(unpickable ? 'asyncQuestionReplyBelow' : 'asyncQuestion')}</Text> : null}
-      <DockBody ref={body}>
+      <DockBody ref={body} measure={measure}>
       {item.questions.map((question) => (
         <View key={question.id} style={styles.question} onLayout={(event) => { tops.current[question.id] = event.nativeEvent.layout.y }}>
           <Text style={[type.rowTitle, { color: theme.text }]}>{question.question}</Text>
@@ -492,13 +572,13 @@ export function QuestionDock({ item, conversation }: { item: Question; conversat
             const value = option.id ?? option.label
             const chosen = picked[question.id]?.includes(value) ?? false
             return (
-              <Pressable key={value} disabled={!canOperate()} onPress={() => pick(question, value)}
-                style={[styles.option, { backgroundColor: chosen ? theme.accentSoft : theme.raised }]}>
+              <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: chosen }} disabled={!canOperate()} onPress={() => pick(question, value)}
+                style={[styles.option, { backgroundColor: theme.raised, borderColor: chosen ? theme.selected : 'transparent' }]}>
                 <View style={styles.flex}>
                   <Text style={[type.secondary, { color: theme.text, fontWeight: '600' }]}>{option.label}</Text>
                   {option.description ? <Text style={[type.caption, { color: theme.textMuted }]}>{option.description}</Text> : null}
                 </View>
-                {chosen ? <CircleCheck size={18} color={theme.accent} /> : null}
+                {chosen ? <CircleCheck size={18} color={theme.selected} /> : null}
               </Pressable>
             )
           })}
@@ -506,12 +586,14 @@ export function QuestionDock({ item, conversation }: { item: Question; conversat
             <TextInput
               value={typed(question)}
               onChangeText={(text) => writeAnswer(question, text)}
+              onFocus={() => setTyping(true)}
+              onBlur={() => setTyping(false)}
               editable={canOperate() && !busy}
               maxLength={2000}
               placeholder={t('writeOwnAnswer')}
               accessibilityLabel={`${question.question} · ${t('writeOwnAnswer')}`}
               placeholderTextColor={theme.textMuted}
-              style={[type.secondary, styles.option, { color: theme.text, backgroundColor: theme.raised }]}
+              style={[type.secondary, styles.option, { color: theme.text, backgroundColor: theme.raised, borderColor: 'transparent' }]}
             />
           )}
         </View>
@@ -520,7 +602,7 @@ export function QuestionDock({ item, conversation }: { item: Question; conversat
       {canOperate() && !(item.async && unpickable) ? (
         <Button label={t('submitAnswer')} kind="primary" busy={busy} disabled={!complete} wide onPress={submit} />
       ) : viewsOnly() ? <Text style={[type.caption, { color: theme.textMuted }]}>{t('viewOnly')}</Text> : null}
-    </View>
+    </DockCard>
   )
 }
 
@@ -579,7 +661,8 @@ export function UsageLimitLine({ item }: { item: Extract<ChatItem, { kind: 'usag
   return <NoticeLine text={usageLimitText(item)} tone={item.status === 'continued' ? 'info' : 'warning'} />
 }
 
-// How a turn ended: a quiet line when it completed, a notice when it did not, with per-request TTFB and TPS.
+// How a turn ended: one quiet line when it completed, with its per-request TTFB and TPS folded
+// behind it; a notice when it did not.
 export function TurnEnd({ item, agent }: { item: Extract<ChatItem, { kind: 'turn' }>; agent: AgentKind }) {
   const theme = useTheme()
   const [open, setOpen] = useState(false)
@@ -587,33 +670,31 @@ export function TurnEnd({ item, agent }: { item: Extract<ChatItem, { kind: 'turn
   const showMetrics = shouldShowTurnPerformance(item, capability)
   const requests = showMetrics ? turnRequestLines(item, capability) : []
   const expandable = requests.length > 0
-  const count = expandable ? t('turnRequestsCount', { count: requests.length }) : null
-  const muted = [type.micro, { color: theme.text3 }]
+  const completed = item.state === 'completed'
+  const muted = [type.caption, { color: theme.text3 }]
   return (
     <View style={styles.turnWrap}>
-      {item.state !== 'completed'
-        ? <NoticeLine text={turnText(item)} tone={item.state === 'interrupted' ? 'warning' : 'error'} />
-        : <Text style={[type.micro, styles.turnEnd, { color: theme.text3 }]}>{turnText(item)}</Text>}
-      {showMetrics ? (
+      {completed ? null : <NoticeLine text={turnText(item)} tone={item.state === 'interrupted' ? 'warning' : 'error'} />}
+      {completed || showMetrics ? (
         <Pressable
           accessible
-          accessibilityLabel={[turnPerformanceText(item, capability), count].filter(Boolean).join(' · ')}
+          accessibilityLabel={[completed ? turnText(item) : null, showMetrics ? turnPerformanceText(item, capability) : null].filter(Boolean).join(' · ')}
           accessibilityRole={expandable ? 'button' : undefined}
           accessibilityState={expandable ? { expanded: open } : undefined}
           disabled={!expandable}
           onPress={() => setOpen((value) => !value)}
-          style={styles.turnMetricsRow}
+          style={styles.turnLine}
         >
+          {completed ? <Text style={[muted, styles.flexShrink]} numberOfLines={1}>{turnText(item)}</Text> : null}
           {/* Icons in place of the names, which the expanded list spells out. */}
-          {turnMetricValues(item, capability).map(({ metric, value }, index) => (
+          {showMetrics ? turnMetricValues(item, capability).map(({ metric, value }, index) => (
             <Fragment key={metric}>
-              {index > 0 ? <Text style={muted}>·</Text> : null}
+              {index > 0 || completed ? <Text style={muted}>·</Text> : null}
               {metric === 'ttfb' ? <Clock size={12} color={theme.text3} /> : <Gauge size={12} color={theme.text3} />}
               <Text style={muted}>{value}</Text>
             </Fragment>
-          ))}
-          {count ? <Text style={muted}>· {count}</Text> : null}
-          {expandable ? (open ? <ChevronDown size={12} color={theme.text3} /> : <ChevronRight size={12} color={theme.text3} />) : null}
+          )) : null}
+          {expandable ? (open ? <ChevronDown size={14} color={theme.text3} /> : <ChevronRight size={14} color={theme.text3} />) : null}
         </Pressable>
       ) : null}
       {showMetrics && expandable && open ? (
@@ -627,108 +708,128 @@ export function TurnEnd({ item, agent }: { item: Extract<ChatItem, { kind: 'turn
   )
 }
 
-export function TodosCard({ item }: { item: Extract<ChatItem, { kind: 'todos' }> }) {
+// The agent's steps for a turn, as it last reported them: progress, not to-dos.
+export const StepsCard = memo(function StepsCard({ item }: { item: Extract<ChatItem, { kind: 'todos' }> }) {
   const theme = useTheme()
   const done = item.todos.filter((todo) => todo.status === 'completed').length
   return (
-    <View style={[styles.steps, styles.todos, { borderColor: theme.border }]}>
-      <View style={styles.reasoningHead}>
+    <View style={[styles.card, { borderColor: theme.border }]}>
+      <View style={styles.cardHead}>
         <ListChecks size={15} color={theme.textMuted} />
-        <Text style={[type.secondary, { color: theme.text, fontWeight: '600' }]}>{t('todos')}</Text>
+        <Text style={[type.secondary, { color: theme.text, fontWeight: '600' }]}>{t('checklistTitle')}</Text>
         <Text style={[type.caption, { color: theme.text3 }]}>{done}/{item.todos.length}</Text>
       </View>
-      {item.todos.map((todo, index) => (
-        <View key={index} style={styles.todo}>
-          {todo.status === 'completed' ? <CircleCheck size={15} color={theme.success} /> : todo.status === 'in_progress' ? <ActivityIndicator size="small" color={theme.running} /> : <View style={[styles.todoDot, { borderColor: theme.text3 }]} />}
-          <Text style={[type.secondary, styles.flex, { color: todo.status === 'completed' ? theme.text3 : theme.text }, todo.status === 'completed' && styles.strike]}>{todo.content}</Text>
-        </View>
-      ))}
+      <ChecklistSteps todos={item.todos} />
     </View>
   )
-}
+})
 
-export function AssistantText({ text }: { text: string }) {
-  return <Markdown text={text} />
-}
-
-// While the agent works and asks nothing: three breathing dots and what it is doing.
-export function WorkingLine({ doing }: { doing: string | null }) {
+// The agent's steps, each with how far it is: done, under way or still to come.
+export function ChecklistSteps({ todos }: { todos: readonly ChatTodo[] }) {
   const theme = useTheme()
+  return todos.map((todo, index) => (
+    <View key={index} style={styles.todo}>
+      {/* The spinner is wider than the marks; centred in their width, every step's text lines up. */}
+      <View style={styles.todoGlyph}>
+        {todo.status === 'completed' ? <CircleCheck size={15} color={theme.success} /> : todo.status === 'in_progress' ? <ActivityIndicator size="small" color={theme.running} /> : <View style={[styles.todoDot, { borderColor: theme.text3 }]} />}
+      </View>
+      <Text style={[type.secondary, styles.flex, { color: todo.status === 'completed' ? theme.text3 : theme.text }, todo.status === 'completed' && styles.strike]}>{todo.content}</Text>
+    </View>
+  ))
+}
+
+export const AssistantText = memo(function AssistantText({ text }: { text: string }) {
+  return <Markdown text={text} />
+})
+
+// While the agent works and asks nothing: a pill of three breathing dots, what it is doing and for
+// how long the turn has run (when the core says when it began); still under reduced motion.
+export function StagePill({ doing, startedAt }: { doing: string | null; startedAt: number | null }) {
+  const theme = useTheme()
+  const reduced = useReducedMotion()
   const phase = useRef(new Animated.Value(0)).current
+  const now = useNow(1_000, startedAt !== null)
   useEffect(() => {
+    if (reduced) return
     const loop = Animated.loop(Animated.timing(phase, { toValue: 1, duration: 1200, useNativeDriver: true }))
     loop.start()
     return () => loop.stop()
-  }, [phase])
+  }, [phase, reduced])
   return (
-    <View style={styles.working}>
+    <View style={[styles.stage, { backgroundColor: theme.raised }]} accessibilityLiveRegion="polite">
       <View style={styles.dots}>
         {[0, 1, 2].map((index) => (
-          <Animated.View key={index} style={[styles.dot, { backgroundColor: theme.textMuted, opacity: phase.interpolate({ inputRange: [0, (index + 1) / 4, 1], outputRange: [0.25, 1, 0.25] }) }]} />
+          <Animated.View key={index} style={[styles.dot, { backgroundColor: theme.running, opacity: reduced ? 0.7 : phase.interpolate({ inputRange: [0, (index + 1) / 4, 1], outputRange: [0.25, 1, 0.25] }) }]} />
         ))}
       </View>
-      <Text style={[type.caption, styles.flex, { color: theme.textMuted }]} numberOfLines={1}>{doing ?? t('working')}</Text>
+      <Text style={[type.caption, styles.flexShrink, { color: theme.textMuted }]} numberOfLines={1}>
+        {doing ?? t('working')}{startedAt !== null ? ` · ${elapsed(now - startedAt)}` : ''}
+      </Text>
     </View>
   )
 }
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  image: { borderRadius: radius.md, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', gap: space.xs },
+  flexShrink: { flexShrink: 1 },
+  strong: { fontWeight: '600' },
+  image: { borderRadius: radius.control, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', gap: space.xs },
   userRow: { alignItems: 'flex-end', gap: space.xs },
   userImages: { flexDirection: 'row', flexWrap: 'wrap', gap: space.xs, justifyContent: 'flex-end' },
   userFiles: { flexDirection: 'row', flexWrap: 'wrap', gap: space.xs, justifyContent: 'flex-end' },
-  fileCard: { maxWidth: 250, flexDirection: 'row', alignItems: 'center', gap: space.sm, borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.md, paddingHorizontal: space.sm, paddingVertical: space.sm },
+  fileCard: { maxWidth: 250, flexDirection: 'row', alignItems: 'center', gap: space.sm, borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.control, paddingHorizontal: space.sm, paddingVertical: space.sm },
   fileIcon: { width: 30, height: 30, borderRadius: radius.sm, alignItems: 'center', justifyContent: 'center' },
-  bubble: { maxWidth: '86%', paddingHorizontal: 14, paddingVertical: 10, borderRadius: 20, borderBottomRightRadius: 6 },
-  turnHead: { flexDirection: 'row', alignItems: 'center', gap: space.sm, marginTop: space.xs },
-  turnMark: { width: 22, height: 22, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },
-  turnName: { fontWeight: '600' },
-  steps: { borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.md, paddingHorizontal: space.md, paddingVertical: 2 },
-  stepRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm, minHeight: 36 },
+  bubble: { maxWidth: '86%', paddingHorizontal: 14, paddingVertical: 10, borderRadius: radius.group },
+  bubbleBlocks: { gap: space.sm },
+  bubbleQuote: { borderLeftWidth: 3, paddingLeft: space.sm },
+  // One text column for every step: a 20pt glyph slot, then the sentence.
+  stepRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm, minHeight: 32 },
+  glyph: { width: 20, alignItems: 'center' },
+  stepText: { flex: 1 },
   stepName: { fontWeight: '600', flexShrink: 0 },
-  flexShrink: { flexShrink: 1, maxWidth: '60%' },
+  indented: { marginLeft: 28 },
   quote: { maxWidth: '86%', borderLeftWidth: 3, borderRadius: radius.sm, paddingHorizontal: space.md, paddingVertical: space.sm, gap: space.xs },
-  toolBody: { gap: space.sm, paddingBottom: space.sm },
-  toolImages: { flexDirection: 'row', flexWrap: 'wrap', gap: space.xs, paddingBottom: space.sm },
+  toolBody: { gap: space.sm, paddingBottom: space.sm, marginLeft: 28 },
+  toolImages: { flexDirection: 'row', flexWrap: 'wrap', gap: space.xs, paddingBottom: space.sm, marginLeft: 28 },
   section: { gap: space.xs },
-  diff: { borderRadius: radius.sm, padding: space.sm, gap: space.xs },
+  diff: { borderRadius: radius.tile, padding: space.sm, gap: space.xs },
   trail: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
   badge: { borderRadius: radius.pill, paddingHorizontal: 6, paddingVertical: 1, overflow: 'hidden' },
-  stopped: { paddingBottom: space.sm },
+  stopped: { paddingBottom: space.sm, marginLeft: 28 },
   divider: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
   rule: { flex: 1, height: StyleSheet.hairlineWidth },
   retry: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: radius.pill, paddingHorizontal: space.md, paddingVertical: 7, marginLeft: space.lg },
   turnWrap: { gap: 2 },
-  turnEnd: { paddingHorizontal: space.xs },
-  turnMetricsRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 4, paddingHorizontal: space.xs },
+  turnLine: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 4, minHeight: 24 },
   turnRequestsList: { marginLeft: space.sm, paddingLeft: space.sm, borderLeftWidth: StyleSheet.hairlineWidth, gap: 2 },
-  stepDetail: { flex: 1 },
-  output: { borderRadius: radius.sm, padding: space.sm, marginBottom: space.sm },
+  output: { borderRadius: radius.tile, padding: space.sm, marginBottom: space.sm },
   outputText: { fontFamily: mono, fontSize: 12, lineHeight: 18 },
-  reasoning: { gap: space.xs },
-  reasoningHead: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  requestLine: { flexDirection: 'row', alignItems: 'center', gap: space.sm, borderRadius: radius.md, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: space.md, paddingVertical: 10 },
-  dock: { marginHorizontal: space.md, marginBottom: space.sm, borderRadius: radius.xl, borderWidth: StyleSheet.hairlineWidth, padding: space.lg, gap: space.md },
-  dockHead: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
-  dockIcon: { width: 26, height: 26, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },
-  dockLabel: { fontWeight: '700' },
-  detail: { borderRadius: radius.sm, padding: space.sm, overflow: 'hidden' },
-  plan: { borderRadius: radius.md, padding: space.md },
-  dockBody: { flexGrow: 0 },
-  dockBodyContent: { gap: space.md },
-  dockActions: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm, justifyContent: 'flex-end' },
-  dockButton: { minHeight: 42, flexGrow: 1 },
+  // It and its body give way when the room above the composer runs out (the keyboard is up), the
+  // answers kept and the body scrolling.
+  dock: {
+    flexShrink: 1, marginHorizontal: space.md, marginBottom: space.sm, borderRadius: radius.floating, borderWidth: StyleSheet.hairlineWidth, padding: 14, gap: 10,
+    elevation: 6, shadowOffset: { width: 0, height: 6 }, shadowOpacity: 1, shadowRadius: 20
+  },
+  kicker: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  code: { fontFamily: mono, fontSize: 13, lineHeight: 18, borderRadius: radius.tile, paddingHorizontal: space.md, paddingVertical: 9, overflow: 'hidden' },
+  plan: { borderRadius: radius.control, padding: space.md },
+  dockBody: { flexGrow: 0, flexShrink: 1 },
+  dockFolded: { flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: space.md },
+  dockBodyContent: { gap: 10 },
+  dockButtons: { flexDirection: 'row', gap: space.sm },
+  dockLink: { alignSelf: 'center', minHeight: 32, justifyContent: 'center', paddingHorizontal: space.md },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
   chip: { borderRadius: radius.pill, paddingHorizontal: space.md, paddingVertical: 7 },
   question: { gap: space.sm },
-  option: { flexDirection: 'row', alignItems: 'center', gap: space.sm, borderRadius: radius.md, padding: space.md },
+  option: { flexDirection: 'row', alignItems: 'center', gap: space.sm, borderRadius: radius.control, borderWidth: 1.5, padding: space.md },
   notice: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: space.xs },
-  todos: { paddingVertical: space.md, gap: space.sm },
+  card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.group, padding: 14, gap: space.sm },
+  cardHead: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   todo: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
+  todoGlyph: { width: 15, alignItems: 'center', justifyContent: 'center' },
   todoDot: { width: 13, height: 13, borderRadius: radius.pill, borderWidth: 1.5, marginHorizontal: 1 },
   strike: { textDecorationLine: 'line-through' },
-  working: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingVertical: space.xs },
-  dots: { flexDirection: 'row', gap: 4 },
-  dot: { width: 6, height: 6, borderRadius: radius.pill }
+  stage: { alignSelf: 'flex-start', maxWidth: '100%', height: 28, flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingLeft: 10, paddingRight: space.md, borderRadius: radius.pill },
+  dots: { flexDirection: 'row', gap: 3 },
+  dot: { width: 5, height: 5, borderRadius: radius.pill }
 })

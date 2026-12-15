@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { PullRequestRepo } from '@antumi/protocol'
-import { parseRemoteLocation, pullRequestRemote, type GitLabRemotes, type RemoteLocation } from './pull-request-remote'
+import { parseRemoteLocation, pullRequestRemote, type PullRequestRemotes, type RemoteLocation } from './pull-request-remote'
 
 describe('parseRemoteLocation', () => {
   it('reads ssh, ssh:// and http(s) forms, ports and nested groups', () => {
@@ -30,7 +30,7 @@ describe('pullRequestRemote', () => {
   }
   const gitlab = (answer: (location: RemoteLocation) => PullRequestRepo | null) => {
     const repoFor = vi.fn(async (location: RemoteLocation) => answer(location))
-    const remotes: GitLabRemotes = { repoFor }
+    const remotes: PullRequestRemotes = { repoFor }
     return { remotes, repoFor }
   }
 
@@ -49,6 +49,14 @@ describe('pullRequestRemote', () => {
     try {
       expect(await pullRequestRemote(dir, remotes, 'origin', async () => 'git.example.com')).toEqual({ host: 'gitlab', owner: 'team/sub', name: 'app', origin: 'https://git.example.com' })
       expect(repoFor).toHaveBeenCalledWith({ host: 'git.example.com', port: null, scheme: 'ssh', path: ['team', 'sub', 'app'] })
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+
+  it('recognizes public CNB over SSH without resolving an alias', async () => {
+    const dir = repoWith('git@cnb.cool:team/sub/app.git')
+    try {
+      const remotes = { repoFor: async () => ({ host: 'cnb', owner: 'team/sub', name: 'app' } as const) }
+      expect(await pullRequestRemote(dir, remotes, 'origin', async () => { throw new Error('asked ssh') })).toEqual({ host: 'cnb', owner: 'team/sub', name: 'app' })
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })
 

@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
@@ -13,7 +13,7 @@ import type { ChatImageFile, ChatStageOptions } from '../../chat-driver'
 import type { AgentLaunch, AgentStage } from '../agent-adapter'
 import { CodexAppServer } from './codex-app-server'
 import { codexCommand } from './codex-command'
-import { prepareCodexLockdown } from './codex-lockdown'
+import { codex } from './codex-adapter'
 
 // Real CLI, local scripted model and the real project tools. No account or paid API is used.
 // ANTUMI_LIVE_CODEX_LOCKDOWN=1 pnpm exec vitest run packages/core/src/agents/codex/codex-lockdown-live.test.ts
@@ -116,11 +116,11 @@ describe.skipIf(!live)('Codex channel isolation with the real CLI', () => {
 
   async function ask(launch: AgentLaunch, workspace: string, stageId: string, resume: string | null, question: string, images: ChatImageFile[] = []) {
     const stage: AgentStage = { sessionsRoot: path.join(root, 'sessions'), conversationId: 'channel', stageId, planOnly: true }
-    const prepared = await prepareCodexLockdown(stage, launch)
+    const prepared = await codex.launch!.prepare(stage, launch.mcp, launch)
     const command = codexCommand(launch)
-    const options: ChatStageOptions = { cwd: workspace, extraDirs: [], resume, lockdown: true, instructions: launch.instructions, preferred: launch.preferred }
+    const options: ChatStageOptions = { cwd: workspace, extraDirs: [], resume, lockdown: Boolean(launch.lockdown), instructions: launch.instructions, preferred: launch.preferred }
     const driver = new CodexAppServer(stageId, options)
-    const child = spawn(command.command, command.args, { cwd: workspace, env: { ...cleanEnv(process.env), ...command.env, ...prepared.env }, stdio: 'pipe' })
+    const child = spawn(command.command, [...command.args, ...prepared.args ?? []], { cwd: workspace, env: { ...cleanEnv(process.env), HOME: root, ...command.env, ...prepared.env }, stdio: 'pipe' })
     children.push(child)
     let stderr = ''
     child.stderr.on('data', (data) => { stderr += data.toString() })
@@ -158,6 +158,39 @@ describe.skipIf(!live)('Codex channel isolation with the real CLI', () => {
       pump()
     })
   }
+
+  it.each(['provider', 'account-default'])('keeps ordinary isolated rollouts and indexes together across stages on %s', async (bucket) => {
+    const { repo, workspace } = await project()
+    const shared = path.join(root, 'native-codex')
+    mkdirSync(shared)
+    const { port, requests } = await model(() => null)
+    const base = channelLaunch(repo, port, 'gpt-6')
+    const account = bucket === 'account-default'
+    writeFileSync(path.join(shared, 'config.toml'), [
+      `sqlite_home = ${JSON.stringify(shared)}`,
+      'model_provider = "probe"',
+      '[model_providers.probe]',
+      'name = "Probe"',
+      `base_url = "http://127.0.0.1:${port}/v1"`,
+      'wire_api = "responses"',
+      'experimental_bearer_token = "local-test"'
+    ].join('\n'))
+    if (account) writeFileSync(path.join(shared, 'auth.json'), '{"OPENAI_API_KEY":"local-test"}', { mode: 0o600 })
+    const launch: AgentLaunch = {
+      ...base, provider: account ? undefined : base.provider,
+      lockdown: undefined, mcp: undefined, isolatedHistory: true,
+      account: { id: 'default', env: { CODEX_HOME: shared } }
+    }
+    const thread = await ask(launch, workspace, 'first', null, 'Isolated history marker.')
+    expect(await ask(launch, workspace, 'second', thread, 'Continue.')).toBe(thread)
+    expect(JSON.stringify(requests.at(-1)?.input)).toContain('Isolated history marker.')
+    const home = path.join(root, 'agent-homes', 'codex', bucket)
+    expect(existsSync(path.join(home, 'sessions'))).toBe(true)
+    expect(readdirSync(home)).toContainEqual(expect.stringMatching(/^state_.*\.sqlite$/))
+    expect(readdirSync(shared)).not.toContain('sessions')
+    expect(readdirSync(shared)).not.toContainEqual(expect.stringMatching(/\.sqlite$/))
+    if (account) expect(realpathSync(path.join(home, 'auth.json'))).toBe(realpathSync(path.join(shared, 'auth.json')))
+  }, 60_000)
 
   it('keeps native tools and host instructions out, reads the project, refuses escapes, and resumes with images', async () => {
     const { repo, workspace } = await project()

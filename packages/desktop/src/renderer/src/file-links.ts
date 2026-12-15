@@ -1,3 +1,5 @@
+import { decodePreviewRequestPath, isNetworkSharePath } from '../../shared/preview-path'
+
 // Which inline code in a reply names a file, and where that file may be.
 
 // What agents write file names with; a name with another extension, or none, is likely not a file
@@ -52,7 +54,12 @@ export function fileCandidates(path: string, roots: readonly string[]): string[]
 // else (mailto:, an anchor, another app's scheme) is none of these.
 export type LinkTarget = { kind: 'web'; href: string } | { kind: 'app'; href: string } | ({ kind: 'file' } & FileReference)
 
+const NON_FILE_SCHEMES = new Set([
+  'javascript', 'vbscript', 'data', 'blob', 'about', 'mailto', 'tel', 'sms', 'ftp', 'ftps', 'ws', 'wss', 'http', 'https', 'chrome', 'edge', 'view-source'
+])
+
 export function linkTarget(href: string): LinkTarget | null {
+  if (/[\u0000-\u001f\u007f]/.test(href)) return null
   if (/^https?:\/\//i.test(href)) return { kind: 'web', href }
   if (/^obsidian:/i.test(href)) return { kind: 'app', href }
   let path = href
@@ -64,9 +71,15 @@ export function linkTarget(href: string): LinkTarget | null {
     } catch {
       return null
     }
-  } else if (href.startsWith('#') || (/^[a-z][a-z\d+.-]*:(?!\d+(?::\d+)?$)/i.test(href) && !/^[a-z]:[\\/]/i.test(href))) {
-    // A scheme, unless it is a drive letter or the colon only starts a line number (a.ts:12).
-    return null
+  } else {
+    const scheme = /^([a-z][a-z\d+.-]*):/i.exec(href)?.[1]?.toLowerCase()
+    if (
+      href.startsWith('#') ||
+      (scheme && !/^[a-z]:(?:[\\/]|%5c)/i.test(href) && (NON_FILE_SCHEMES.has(scheme) || !/^[a-z][a-z\d+.-]*:\d+(?::\d+)?$/i.test(href)))
+    ) {
+      // A scheme, unless it is a drive letter or a non-protocol filename with a line number (a.ts:12, Dockerfile:12).
+      return null
+    }
   }
   try {
     path = decodeURIComponent(path)
@@ -100,4 +113,11 @@ export function urlPath(path: string): string {
 // main's antumi-preview protocol reads the file at the URL's path.
 export function previewUrl(path: string): string {
   return `antumi-preview://file${urlPath(path)}`
+}
+
+// Verifies the image path both before and after antumi-preview:// URL normalization and decoding.
+export function isSafePreviewImagePath(path: string): boolean {
+  if (!isImagePath(path) || isNetworkSharePath(path)) return false
+  const url = previewUrl(path)
+  return decodePreviewRequestPath(url, false) !== null && decodePreviewRequestPath(url, true) !== null
 }

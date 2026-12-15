@@ -123,9 +123,9 @@ describe('commands on stopped and running chat surfaces', () => {
 
     saveComposerDraft(conversation.id, { ...EMPTY_DRAFT, text: '先用 /' })
     const middleHtml = renderMixed()
-    expect(middleHtml).not.toContain('/prefix-only')
-    expect(middleHtml).not.toContain('/compact')
-    expect(middleHtml).toContain('/cached-review')
+    expect(middleHtml).not.toContain('prefix-only')
+    expect(middleHtml).not.toContain('Compact context')
+    expect(middleHtml).toContain('$cached-review')
   })
 })
 

@@ -38,9 +38,8 @@ export const codex: AgentDescriptor = {
   defaultStartMode: 'acceptEdits',
   discussionMode: 'readOnly',
   readOnlyMode: 'readOnly',
-  // skills: it reads only .agents/skills under the working folder and ~/.agents/skills, neither of
-  // which Antumi writes; whether skills.config or skills/list can add a folder is unverified.
-  capabilities: { unattended: true, usageRanking: true, bypass: true, autoMode: false, pathMentions: false, optionsWhileBusy: true, skills: false, userMcp: true, modelProviders: ['openai-responses'], accounts: true, lockdown: { images: true }, managedSteer: true, turnMetrics: { tps: true } },
+  // skills: the bundle's folder goes in as an extra skills root over app-server (skills/extraRoots/set).
+  capabilities: { isolatedHistory: 'account', unattended: true, usageRanking: true, bypass: true, autoMode: false, pathMentions: false, optionsWhileBusy: true, skills: true, userMcp: true, modelProviders: ['openai-responses'], accounts: true, serviceTiers: true, lockdown: { images: true }, managedSteer: true, turnMetrics: { tps: true } },
   environment: {
     role: '聊天界面以 `codex app-server` 运行它；没装也可以使用其他 Agent。',
     install: 'npm install -g @openai/codex',

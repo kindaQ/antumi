@@ -32,6 +32,19 @@ const receive = (driver: AcpDriver, frame: unknown) => driver.apply({ dir: 'in',
 const send = (driver: AcpDriver, frame: unknown) => driver.apply({ dir: 'out', at: 99, frame })
 
 describe('TRAE CLI ACP', () => {
+  it('offers only skills with the native inline hint and sends their text verbatim', () => {
+    const driver = opened(session)
+    receive(driver, { method: 'session/update', params: { sessionId: driver.providerSessionId(), update: {
+      sessionUpdate: 'available_commands_update', availableCommands: [
+        { name: 'inspect', description: 'Review code', input: { hint: 'optional skill instructions' } },
+        { name: 'compact', description: 'Compact context' }
+      ]
+    } } })
+    expect(items(driver, 'state').at(-1)?.commands).toMatchObject([{ kind: 'skill', inline: true }, { kind: 'command' }])
+    const text = '帮我使用 $inspect 请检查'
+    expect(driver.send(text).wire).toMatchObject({ params: { prompt: [{ text }] } })
+  })
+
   it('opens a session, says it takes forms, and maps its four modes', () => {
     expect(session[0]!.frame).toMatchObject({ method: 'initialize', params: { clientCapabilities: { elicitation: { form: {} } } } })
     const driver = opened(session)
@@ -172,5 +185,23 @@ describe('TRAE CLI ACP', () => {
       expect(items(failed, 'turn').at(-1)).toMatchObject({ state: 'failed' })
       expect(items(failed, 'usageLimit')).toHaveLength(0)
     }
+  })
+
+  // TRAE can answer a failed prompt with a bare "Internal error" and put the cause in its data.
+  it('keeps the detail of an Internal error, and takes a spent quota in its data as a usage limit', () => {
+    const stop = (data: unknown) => {
+      const driver = opened(session)
+      const prompt = driver.send('go')
+      send(driver, prompt.logged)
+      receive(driver, { jsonrpc: '2.0', id: (prompt.logged as { id: string }).id, error: { code: -32603, message: 'Internal error', data } })
+      return driver
+    }
+    const detailed = stop({ details: 'upstream model returned 502' })
+    expect(items(detailed, 'turn').at(-1)).toMatchObject({ state: 'failed', error: 'Internal error：upstream model returned 502' })
+    expect(items(detailed, 'usageLimit')).toHaveLength(0)
+    const spent = stop({ trae_error_info: 'usageLimitExceeded' })
+    expect(items(spent, 'turn').at(-1)).toMatchObject({ state: 'failed', error: 'Internal error（usageLimitExceeded）' })
+    expect(items(spent, 'usageLimit')).toMatchObject([{ status: 'waiting', resetsAt: null }])
+    expect(items(stop(undefined), 'turn').at(-1)).toMatchObject({ state: 'failed', error: 'Internal error' })
   })
 })

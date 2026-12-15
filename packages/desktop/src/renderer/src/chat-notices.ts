@@ -1,5 +1,5 @@
 import { getLocale, t } from './i18n'
-import { CONTEXT_COMPACTED, cursorProviderError } from '@antumi/protocol'
+import { antigravityProviderError, CONTEXT_COMPACTED, cursorProviderError } from '@antumi/protocol'
 
 export function isCompaction(text: string): boolean {
   return text === CONTEXT_COMPACTED
@@ -8,7 +8,8 @@ export function isCompaction(text: string): boolean {
 // Claude Code once said when a usage limit lifts only as epoch seconds after a bar; say the local
 // time instead.
 export function readableNotice(text: string): string {
-  const provider = cursorProviderError(text.trim(), getLocale())
+  const trimmed = text.trim()
+  const provider = cursorProviderError(trimmed, getLocale()) ?? antigravityProviderError(trimmed, getLocale())
   if (provider && !provider.rest) return provider.summary
   return text.replace(/Claude AI usage limit reached\|(\d{10})/g, (_match, seconds: string) => {
     const at = new Date(Number(seconds) * 1000)

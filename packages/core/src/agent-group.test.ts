@@ -66,6 +66,14 @@ describe('agent groups', () => {
     expect(() => profiles.save({ name: 'Lost', agent: 'claude' }, undefined, crypto.randomUUID())).toThrow('分组不存在')
   })
 
+  it('keeps the group when an import creates a profile under the id it brought', () => {
+    const group = profiles.saveGroup('Imported')
+    const id = crypto.randomUUID()
+    const created = profiles.save({ name: 'Imported agent', agent: 'claude' }, id, group.id, { createWithId: true })
+    expect(created).toMatchObject({ id, groupId: group.id })
+    expect(store.find(id)?.groupId).toBe(group.id)
+  })
+
   it('moves several profiles at once, announcing only those that moved', () => {
     const group = profiles.saveGroup('Review')
     const a = profiles.save({ name: 'A', agent: 'claude' })

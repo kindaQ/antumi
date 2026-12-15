@@ -1,4 +1,4 @@
-import { cursorProviderError, formatTokens, formatTps, formatTtfb, hasRequestPerformanceDetails, turnPerformance, turnPerformanceVisibility, type ChatItem, type TurnMetricsCapability } from '@antumi/protocol'
+import { antigravityProviderError, cursorProviderError, formatTokens, formatTps, formatTtfb, hasRequestPerformanceDetails, turnPerformance, turnPerformanceVisibility, type ChatItem, type TurnMetricsCapability } from '@antumi/protocol'
 import { locale, t } from './i18n'
 
 // How the chat's own lines read (desktop ConversationChat, chat-notices and ChatUsageLimit), in this
@@ -92,7 +92,9 @@ export function turnRequestLines(item: Pick<Turn, 'state' | 'requests'>, capabil
 // Claude Code once said when a usage limit lifts only as epoch seconds after a bar; a Cursor
 // provider error reads as its summary.
 export function readableNotice(text: string): string {
-  const provider = cursorProviderError(text.trim(), locale === 'zh' ? 'zh-CN' : 'en')
+  const uiLocale = locale === 'zh' ? 'zh-CN' : 'en'
+  const trimmed = text.trim()
+  const provider = cursorProviderError(trimmed, uiLocale) ?? antigravityProviderError(trimmed, uiLocale)
   if (provider && !provider.rest) return provider.summary
   return text.replace(/Claude AI usage limit reached\|(\d{10})/g, (_match, seconds: string) => {
     const at = new Date(Number(seconds) * 1000)
@@ -104,6 +106,7 @@ export function readableNotice(text: string): string {
 
 // What became of a turn the usage limit stopped: when it goes on, or went on.
 export function usageLimitText(item: UsageLimit, now = Date.now()): string {
+  if (item.rateLimited) return item.resetsAt === null ? t('workbuddyRateLimited') : t('workbuddyRateLimitedUntil', { time: clock(item.resetsAt, now) })
   if (item.status === 'retrying') return t('usageLimitResuming')
   if (item.status === 'continued') return item.continuedAt === null ? t('usageLimitResumed') : t('usageLimitResumedAt', { time: clock(item.continuedAt, now) })
   if (item.status === 'waiting' && item.autoContinue && item.continueAt !== null) return t('usageLimitAutoAt', { time: clock(item.continueAt, now) })

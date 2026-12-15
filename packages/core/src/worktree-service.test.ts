@@ -3,7 +3,7 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, sym
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { Task, type TaskStatus } from '@antumi/protocol'
+import { Task, type PullRequestLink, type PullRequestStatus, type TaskStatus } from '@antumi/protocol'
 import { WorktreeService, type WorktreeTasks } from './worktree-service'
 import { WorktreeRoots } from './worktree-roots'
 
@@ -67,6 +67,59 @@ describe('WorktreeService', () => {
     busy = new Set()
   })
   afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+  it('finds an external squash after main advances, until the branch changes', async () => {
+    const at = worktree('d')
+    task('d', 'done', at)
+    for (const content of ['first', 'second']) {
+      writeFileSync(path.join(at, 'file'), content)
+      git(at, 'add', 'file')
+      git(at, 'commit', '-qm', content)
+    }
+    git(app, 'merge', '--squash', 'antumi/d')
+    git(app, 'commit', '-qm', 'squash')
+    const squash = git(app, 'rev-parse', 'HEAD')
+    writeFileSync(path.join(app, 'other'), 'later')
+    git(app, 'add', 'other')
+    git(app, 'commit', '-qm', 'advance main')
+    git(app, 'push', '-q', 'origin', 'main')
+    const worktrees = service()
+    expect((await worktrees.list())[0]).toMatchObject({
+      pullRequest: null, unmerged: { count: 2, into: 'origin/main', matchingCommit: squash }
+    })
+    writeFileSync(path.join(at, 'file'), 'third')
+    git(at, 'commit', '-qam', 'more work')
+    expect((await worktrees.list())[0]?.unmerged).toEqual({ count: 3, into: 'origin/main' })
+  })
+
+  it('only describes a merged PR for its own repository and head', async () => {
+    const at = worktree('d')
+    const done = task('d', 'done', at)
+    const otherRepo = path.join(dir, 'other')
+    const otherAt = path.join(path.dirname(at), 'other')
+    git(dir, 'clone', '-q', app, otherRepo)
+    git(otherRepo, 'worktree', 'add', '-q', '-b', 'antumi/d', otherAt, 'origin/main')
+    done.repos.push({ path: otherRepo, worktreePath: otherAt, branch: 'antumi/d', startRef: null, start: null })
+    const headSha = git(at, 'rev-parse', 'HEAD')
+    const status: PullRequestStatus = { state: 'merged', headSha, base: 'main', draft: false, title: 'work', mergeable: 'unknown',
+      checks: [], reviews: [], comments: [], mergedAt: 1, updatedAt: 1 }
+    const merged: PullRequestLink = {
+      taskId: done.id, repoPath: app, repo: { host: 'github', owner: 'o', name: 'r' },
+      headBranch: 'antumi/d', base: 'main', number: 7, url: 'https://github.com/o/r/pull/7',
+      status, problem: null, fetchedAt: 1, refreshing: false
+    }
+    const open: PullRequestLink = {
+      ...merged, repoPath: otherRepo, repo: { host: 'github', owner: 'o', name: 'other' },
+      number: 8, url: 'https://github.com/o/other/pull/8',
+      status: { ...status, state: 'open', mergedAt: null }
+    }
+    const worktrees = new WorktreeService(root, hooks, () => {}, undefined, undefined, () => [merged, open])
+    const listed = await worktrees.list()
+    expect(listed.find((row) => row.path === at)?.pullRequest).toMatchObject({ number: 7, state: 'merged' })
+    expect(listed.find((row) => row.path === otherAt)?.pullRequest).toMatchObject({ number: 8, state: 'open' })
+    git(at, 'commit', '-q', '--allow-empty', '-m', 'later')
+    expect((await worktrees.list()).find((row) => row.path === at)?.pullRequest).toBeNull()
+  })
 
   it('lists every worktree Antumi laid out, with its task and what git says of it', async () => {
     const done = worktree('d')

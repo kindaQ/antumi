@@ -1,5 +1,12 @@
 import type { DaemonEvent, DaemonMethod, DaemonParams, DaemonResult } from '@antumi/protocol/node'
+import type { ConversationService } from './conversation-service'
 import type { SessionHost } from './daemon-client'
+
+// A simulated agent can still be mid-turn when the test removes its log directory.
+export function forgetTestChats(service: ConversationService): void {
+  const chats = service['chats']
+  for (const live of chats['lives'].values()) chats.forget(live.sessionId, live.stageId)
+}
 
 type PipeSession = { output: string; exitCode: number | null; stderr: string; io: 'pty' | 'pipe' }
 

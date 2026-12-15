@@ -15,6 +15,12 @@ export type ProviderLaunch = {
   apiKey: string
 }
 
+// What a provider's models are named from: a stage's route, which keeps no key, or the provider
+// itself, always with the endpoint that agent reaches it at.
+export type ProviderModelsLaunch = Pick<ProviderLaunch, 'providerId' | 'models' | 'defaultModel'> & {
+  endpoint: Pick<ProviderEndpoint, 'wire' | 'baseUrl'>
+}
+
 // Marks a process as running on a provider, so Antumi's MCP launcher keeps the key from the
 // user's servers. The provider's id, nothing secret.
 export const PROVIDER_MARK_ENV = 'ANTUMI_MODEL_PROVIDER'

@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { AgentKind } from './agent'
 import { AttachmentId, MAX_CHAT_IMAGES } from './attachments'
-import { ChatImage, ChatPermissionMode } from './chat'
+import { ChatImage, ChatModelSettings, ChatPermissionMode } from './chat'
 import { ModelProviderId } from './model-provider-id'
 import { MAX_TASK_REPOS } from './task'
 
@@ -15,6 +15,7 @@ export const MAX_DISCUSSION_ROUNDS = 5
 export const DEFAULT_DISCUSSION_ROUNDS = 3
 export const MAX_DISCUSSION_REQUIREMENTS = 10000
 export const DEFAULT_DISCUSSION_REVISIONS = 2
+export const MAX_DISCUSSION_TEXT = 20_000
 export const MAX_DISCUSSION_FILES = 10
 export const DISCUSSION_TEXT_EXTENSIONS = ['.txt', '.text', '.log', '.md', '.markdown'] as const
 export const DISCUSSION_TEXT_ID_PATTERN = /^[0-9a-f]{64}\.discussion-text$/
@@ -34,7 +35,7 @@ export function hasDiscussionAttachments(input: DiscussionAttachmentInput): bool
   return Boolean(input.images?.length || input.files?.length)
 }
 
-export const DiscussionMessageInput = DiscussionAttachmentInput.extend({ text: z.string().trim().max(20000) })
+export const DiscussionMessageInput = DiscussionAttachmentInput.extend({ text: z.string().trim().max(MAX_DISCUSSION_TEXT) })
 export const hasDiscussionMessage = (input: DiscussionAttachmentInput & { text: string }): boolean =>
   Boolean(input.text || hasDiscussionAttachments(input))
 
@@ -42,16 +43,18 @@ export const hasDiscussionMessage = (input: DiscussionAttachmentInput & { text: 
 // review: the chair is the author and writes a draft, the others review it each on their own, and
 // the author revises until every reviewer passes it or the revisions run out; maxRounds counts
 // revisions. research: the chair splits the topic among the others, each looks into its part on its
-// own, and the chair writes the report. Older cores know only the round table (feature
+// own, and the chair writes the report. free: a group chat with no rounds, chair or summary; a post
+// that names no one is answered by every member in turn, in a fresh random order each
+// time (feature discussion-free). Older cores know only the round table (feature
 // discussion-formats). A format a client does not know fails the discussion's parse, so that client
 // leaves it out rather than misreading it.
-export const DISCUSSION_FORMATS = ['roundtable', 'review', 'research'] as const
+export const DISCUSSION_FORMATS = ['roundtable', 'review', 'research', 'free'] as const
 export const DiscussionFormat = z.enum(DISCUSSION_FORMATS)
 export type DiscussionFormat = z.infer<typeof DiscussionFormat>
 
 // A format that runs in steps of its own, rather than rounds every member answers.
 export function stepwise(format: DiscussionFormat | undefined): boolean {
-  return format !== undefined && format !== 'roundtable'
+  return format === 'review' || format === 'research'
 }
 
 export const DEFAULT_DISCUSSION_REQUIREMENTS = [
@@ -112,6 +115,8 @@ export function memberLetter(discussion: Pick<Discussion, 'members' | 'formerMem
 
 // running: turns are out, or the next step is about to go; pausing: the user paused, and the turns
 // still out are let finish; paused: nothing out, more to come when resumed; done: summed up.
+// A free chat is running while answers are out and paused once nothing is, there being nothing to
+// resume: what comes next is the user's.
 export const DiscussionState = z.enum(['running', 'pausing', 'paused', 'done'])
 export type DiscussionState = z.infer<typeof DiscussionState>
 
@@ -173,6 +178,10 @@ export const DiscussionPost = z.object({
   topic: z.boolean().default(false),
   // A member's post is pending while its turn runs, failed when the turn did not complete.
   state: z.enum(['pending', 'done', 'failed']).catch('done'),
+  // The model and effort the member's conversation reported for this turn. Older posts omit it.
+  modelSettings: ChatModelSettings.optional(),
+  // In a free chat: the member had nothing to add and said so. Older cores leave it out.
+  skipped: z.boolean().default(false),
   // In a review: what the post is (a draft, a review of one, a revision, the final draft), the
   // draft version it writes or reviews, and a review's or the final draft's verdict. In research:
   // the chair's split, a member's findings, and the report as final. Null elsewhere.
@@ -188,7 +197,7 @@ export type DiscussionPost = z.infer<typeof DiscussionPost>
 
 export const DiscussionCreate = DiscussionAttachmentInput.extend({
   title: z.string().trim().max(200).optional(),
-  topic: z.string().trim().max(20000),
+  topic: z.string().trim().max(MAX_DISCUSSION_TEXT),
   requirements: z.string().trim().max(MAX_DISCUSSION_REQUIREMENTS).default(DEFAULT_DISCUSSION_REQUIREMENTS),
   projectPaths: z.array(z.string().trim().min(1)).max(MAX_TASK_REPOS),
   members: z.array(DiscussionMemberFields).min(MIN_DISCUSSION_MEMBERS).max(MAX_DISCUSSION_MEMBERS),
@@ -210,9 +219,11 @@ export type DiscussionAction = z.infer<typeof DiscussionAction>
 export type DiscussionActionBlocker = 'not-running' | 'not-paused' | 'summing-up' | 'done' | 'format'
 
 // A review's nextRound is one more revision, and conclude takes the latest draft as it stands.
-// Research has no round to add: its conclude asks for the report with the findings in.
+// Research has no round to add: its conclude asks for the report with the findings in. A free chat
+// has no rounds and no summary: the user who wants one names a member to write it.
 export function checkDiscussionAction(discussion: Pick<Discussion, 'state' | 'step'> & { format?: DiscussionFormat }, action: DiscussionAction): DiscussionActionBlocker | null {
   if (discussion.format === 'research' && action === 'nextRound') return 'format'
+  if (discussion.format === 'free' && action !== 'stop') return 'format'
   const { state, step } = discussion
   const summing = step === 'summary' && (state === 'running' || state === 'pausing')
   switch (action) {
@@ -240,11 +251,12 @@ export function checkAddDiscussionMember(discussion: Pick<Discussion, 'members'>
   return discussion.members.length >= MAX_DISCUSSION_MEMBERS ? 'full' : null
 }
 
-// The chair stays, as it is to sum up; a member answering is let finish first.
+// The chair stays, as it is to sum up; a member answering is let finish first. A free chat has no
+// chair, whatever chairId it keeps.
 export function checkRemoveDiscussionMember(discussion: Pick<Discussion, 'members' | 'chairId'> & { format?: DiscussionFormat }, memberId: string): DiscussionMemberBlocker | null {
   if (stepwise(discussion.format)) return 'format'
   if (discussion.members.length <= MIN_DISCUSSION_MEMBERS) return 'too-few'
-  if (memberId === discussion.chairId) return 'chair'
+  if (memberId === discussion.chairId && discussion.format !== 'free') return 'chair'
   return discussion.members.find((member) => member.id === memberId)?.status === 'idle' ? null : 'busy'
 }
 
@@ -253,9 +265,10 @@ function busy(discussion: Pick<Discussion, 'state' | 'members'>): boolean {
 }
 
 // A new topic waits for the turns out now: the user pauses first, or lets the summary come. A review
-// or research stays on what it began with; another topic is another group chat.
+// or research stays on what it began with; another topic is another group chat. In a free chat every
+// post is already answered as it stands.
 export function checkNewDiscussionTopic(discussion: Pick<Discussion, 'state' | 'members'> & { format?: DiscussionFormat }): 'busy' | 'format' | null {
-  if (stepwise(discussion.format)) return 'format'
+  if (stepwise(discussion.format) || discussion.format === 'free') return 'format'
   return busy(discussion) ? 'busy' : null
 }
 
@@ -267,7 +280,7 @@ export function checkArchiveDiscussion(discussion: Pick<Discussion, 'state' | 'm
 // What a new group chat's format is asked from: what was written, and the members' agents in order,
 // each with the model the user picked for its small jobs; the first that takes quick requests answers.
 export const DiscussionFormatAsk = z.object({
-  topic: z.string().trim().min(1).max(20000),
+  topic: z.string().trim().min(1).max(MAX_DISCUSSION_TEXT),
   agents: z.array(z.object({ agent: AgentKind, model: z.string().trim().min(1).max(200).optional() })).min(1).max(MAX_DISCUSSION_MEMBERS)
 })
 export type DiscussionFormatAsk = z.input<typeof DiscussionFormatAsk>

@@ -5,6 +5,7 @@ import { ModelProviderId } from './model-provider'
 import { MAX_TASK_REPOS } from './task'
 import { UsageWindow } from './usage'
 import { CallerQuestion, MAX_CALLER_QUESTIONS } from './caller-question'
+import { ChatServiceTierId } from './chat'
 
 // The modes a developing profile may be set to work in when delegated to, least to most left to it.
 export const DELEGATION_MODES = ['ask', 'acceptEdits', 'auto', 'bypass'] as const
@@ -105,7 +106,8 @@ export const DelegationTarget = z.object({
   capability: z.enum(['readOnly', 'develop']).nullable(), readOnly: z.boolean(), quota: DelegationQuota,
   // The provider an agent called as it is would run on, whose models a caller picks from; null
   // on its own account. Older cores leave it out.
-  modelProvider: ModelProviderId.nullable().optional()
+  modelProvider: ModelProviderId.nullable().optional(),
+  model: z.string().nullable().optional()
 })
 export type DelegationTarget = z.infer<typeof DelegationTarget>
 export const AgentProfileDeletionBlocker = z.object({
@@ -154,14 +156,22 @@ export const AgentCallWorktree = z.object({
 })
 export type AgentCallWorktree = z.infer<typeof AgentCallWorktree>
 
+export const AgentCallModeSource = z.enum(['agent', 'picked', 'caller', 'fenced'])
+export type AgentCallModeSource = z.infer<typeof AgentCallModeSource>
 export const AgentCall = z.object({
   id: z.string().uuid(), parentId: z.string().uuid(), conversationId: z.string().uuid(),
   profile: AgentProfile, instruction: z.string().trim().min(1).max(20000),
   ref: z.string().nullable().default(null),
   permissionMode: z.string(), readOnly: z.boolean(),
+  serviceTier: ChatServiceTierId.optional(),
   // A read-only call held to reading by its instructions, in the caller's mode (see
   // Conversation.readOnlyByInstruction). Left out, its agent's read-only mode fences it.
   readOnlyByInstruction: z.boolean().optional(),
+  // Where permissionMode came from: the user's setting on its agent (agent), the mode the caller's
+  // agent named (picked), the caller's own (caller), which it follows as the user switches the
+  // caller's, or its agent's read-only mode under a caller fenced in one (fenced). Older cores leave
+  // it out; agentCallModeSource reads such a call.
+  modeSource: AgentCallModeSource.optional(),
   // Older cores leave both out: shared, with no worktree.
   workspace: AgentCallWorkspace.default('shared'),
   worktree: AgentCallWorktree.nullable().default(null),

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import {
-  CallerQuestion, MAX_TASK_CALL_CHECKS, TaskCall, agentDescriptor, agentMode, answerRef, answerToSend, callerAnswerMessage, callerReadOnly, checkAnswerQuestion,
+  CallerQuestion, MAX_TASK_CALL_CHECKS, TaskCall, agentBypassMode, agentDescriptor, agentMode, answerRef, answerToSend, callerAnswerMessage, callerReadOnly, checkAnswerQuestion,
   checkAskCaller, checkTaskDispatch, handedOutMode, type DelegationMode, checkTaskMessage, checkTaskProfile, latestQuestion, openQuestion, sendBackOf, taskCallOpen, taskCallStep, taskFollowUpMessage, taskOutcomeText,
   withSendBack, withoutMessageNotes,
   type AgentProfile, type AnswerQuestionBlocker, type AskCallerBlocker, type CallerQuestionAnswerer, type ChatPermissionMode, type Conversation, type Task,
@@ -19,7 +19,7 @@ import type { TaskCallStore } from './task-call-store'
 import type { TaskService } from './task-service'
 import { gitTopLevel } from './workspace'
 
-type Tasks = Pick<TaskService, 'list' | 'createLinkedTask' | 'start' | 'submitChecked' | 'cancel' | 'resumeChat'>
+type Tasks = Pick<TaskService, 'find' | 'createLinkedTask' | 'start' | 'submitChecked' | 'cancel' | 'resumeChat'>
 type Chats = Pick<ConversationService, 'get' | 'chatPage' | 'messages' | 'capacityAvailable' | 'allowsBypass' | 'send' | 'turnOver' | 'steerUnsettled' | 'waitingPlanRequest' | 'setOption' | 'validateStartOptions'>
 type Profiles = Pick<AgentProfileService, 'mayDelegate' | 'available' | 'directAgents' | 'saved'>
 type Options = {
@@ -37,7 +37,10 @@ export type TaskDispatch = {
 }
 
 // Why a start goes back to the queue rather than failing: something to wait for, not a reason.
-const WAIT_TO_START = new Set(['agent-capacity', 'run-in-progress', 'git-busy'])
+const WAIT_TO_START = new Set(['agent-capacity', 'run-in-progress', 'git-busy', 'provider-route-busy'])
+// How long a call waits before asking again after a route was still shutting down: the old gateway takes
+// that long to go, so asking at once would only queue up refusals.
+const ROUTE_RETRY_MS = 5_000
 // Why handing a turn in waits for another try: the task or its conversation is busy with something.
 const WAIT_TO_SUBMIT = new Set(['agent-working', 'run-in-progress', 'check-running', 'agent-call-writing', 'squad-busy', 'not-running'])
 const reasonOf = (error: unknown) => error instanceof Rejection ? error.reason : null
@@ -47,6 +50,10 @@ const checksFailed = (count: number, error: unknown) => {
   const output = failure(error)
   return `项目检查连续 ${count} 次没有通过，没有再退回给任务修改${output && output !== 'check-failed' ? `。最后一次：\n\n${output.slice(0, 4000)}` : ''}`
 }
+// Nothing can change it again: a done or cancelled call, or a failed one whose task is gone (a
+// failed one whose task is there goes on when the user sets that task going), its caller told.
+const settled = (call: TaskCall, task: Task | null) => call.version <= call.deliveredVersion && openQuestion(call)?.question.delivered !== false
+  && (call.state === 'done' || call.state === 'cancelled' || (call.state === 'failed' && !task))
 const sameProject = (a: string, b: string) => path.resolve(a) === path.resolve(b)
 
 // A conversation's board tasks (feature task-calls): it hands a task out, the task runs as any
@@ -133,12 +140,12 @@ export class TaskCallService {
       const backend = adapter.resolveBackend ? await adapter.resolveBackend(onProvider) : undefined
       const modes = adapter.permissionModesFor?.(backend, onProvider) ?? adapter.permissionModes
       const permissionMode = handedOutMode({ user: target.profile ? agentMode(target.profile) : null, picked: input.permissionMode, caller: parent.chatOptions?.permissionMode,
-        allowsBypass: this.chats.allowsBypass(id), offered: modes.filter((mode) => mode !== 'plan' && mode !== 'readOnly') })
+        allowsBypass: this.chats.allowsBypass(id), offered: modes.filter((mode) => mode !== 'plan' && mode !== 'readOnly' && mode !== 'read-only') })
       const plan = Boolean(input.plan)
       const blocker = checkTaskDispatch({ callerReadOnly: callerReadOnly(parent), open: this.openCount(id) + this.options.openElsewhere(id), plan, agentPlans: modes.includes('plan') })
       if (blocker) throw new Rejection(DISPATCH_REASON[blocker], DISPATCH_BLOCKED[blocker](target.name))
       const projects = await this.projectsOf(parent, input.projects)
-      const allowBypass = permissionMode === 'bypass' && this.chats.allowsBypass(id)
+      const allowBypass = permissionMode === agentBypassMode(target.agent) && this.chats.allowsBypass(id)
       await this.chats.validateStartOptions(target.agent, { permissionMode: plan ? 'plan' : permissionMode, model: target.model, effort: target.effort }, target.modelProvider ?? undefined)
       await this.options.trust(projects)
       const at = Date.now()
@@ -282,7 +289,7 @@ export class TaskCallService {
   // What came back, failed or was cancelled, after the caller's turn, as any result is.
   deliverySource(): DelegationResultSource {
     return {
-      name: 'task', parents: () => [...new Set(this.store.list().filter((call) => taskCallOpen(call) || call.version > call.deliveredVersion).map((call) => call.parentId))],
+      name: 'task', parents: () => [...new Set(this.store.unsettled().filter((call) => taskCallOpen(call) || call.version > call.deliveredVersion).map((call) => call.parentId))],
       pending: (id) => this.store.list(id).filter((call) => call.version > call.deliveredVersion).map((call) => ({
         source: 'task', key: call.id, version: call.version,
         body: { kind: 'task', callId: call.id, name: call.name, title: call.title, state: call.state, result: call.result?.slice(0, 20000) ?? null, error: call.error, taskId: call.taskId,
@@ -300,7 +307,7 @@ export class TaskCallService {
       return asked && !asked.question.delivered ? [{ call, ...asked }] : []
     })
     return {
-      name: 'task-question', parents: () => [...new Set(asking(this.store.list()).map(({ call }) => call.parentId))],
+      name: 'task-question', parents: () => [...new Set(asking(this.store.unsettled()).map(({ call }) => call.parentId))],
       pending: (id) => asking(this.store.list(id)).map(({ call, question, number }) => ({
         source: 'agent-question', key: call.id, version: number,
         body: { kind: 'agent-question', callId: call.id, name: `${call.name}（任务「${call.title}」）`, questionId: question.id, number, question: question.text, options: question.options }
@@ -330,11 +337,11 @@ export class TaskCallService {
   async close(): Promise<void> { if (this.closed) return; this.closed = true; await this.chain.catch(() => {}); this.store.close() }
 
   private async advance(): Promise<void> {
-    const tasks = new Map(this.tasks.list().map((task) => [task.id, task]))
-    for (const call of this.store.list()) {
+    for (const call of this.store.unsettled()) {
       if (this.closed) return
-      const task = tasks.get(call.taskId) ?? null
+      const task = this.task(call.taskId)
       const step = taskCallStep(call, this.facts(call, task))
+      if (step.kind === 'none' && settled(call, task)) { this.store.settle(call.id); continue }
       try { await this.take(call, task, step) } catch (error) {
         console.error('[antumi-core] a handed-out task\'s step failed', call.id, error)
       }
@@ -429,6 +436,7 @@ export class TaskCallService {
       return
     }
     const ref = `task-call:${call.id}`
+    let delayed = false
     this.starting.add(call.id)
     this.patch(call.id, { state: 'starting', step: ref, steps: Math.max(call.steps, 1) })
     void this.tasks.start(task.id, call.allowBypass, undefined, { permissionMode: call.planning ? 'plan' : call.permissionMode }, undefined, false, undefined, { deliveryRef: ref })
@@ -437,10 +445,20 @@ export class TaskCallService {
       }), (error: unknown) => this.serially(async () => {
         if (this.closed) return
         const now = this.store.get(call.id)
-        if (WAIT_TO_START.has(reasonOf(error) ?? '')) this.patch(call.id, { state: 'queued' })
-        else this.patch(call.id, { state: 'failed', error: failure(error), version: now.version + 1 })
+        const reason = reasonOf(error) ?? ''
+        if (WAIT_TO_START.has(reason)) {
+          this.patch(call.id, { state: 'queued' })
+          // The old gateway is on its way down, so asking again at once would only be refused again.
+          delayed = reason === 'provider-route-busy'
+        } else {
+          this.patch(call.id, { state: 'failed', error: failure(error), version: now.version + 1 })
+        }
       }))
-      .finally(() => { this.starting.delete(call.id); this.tick() })
+      .finally(() => {
+        this.starting.delete(call.id)
+        if (delayed) setTimeout(() => this.tick(), ROUTE_RETRY_MS).unref()
+        else this.tick()
+      })
   }
 
   // Back at review: its agent's last word and what each repo holds, read from git.
@@ -484,7 +502,7 @@ export class TaskCallService {
   private working(conversation: Conversation): boolean {
     return Boolean(conversation.starting) || ((conversation.chat?.turn === 'running' || conversation.chat?.turn === 'awaiting') && !this.chats.turnOver(conversation.id))
   }
-  private task(id: string): Task | null { return this.tasks.list().find((task) => task.id === id) ?? null }
+  private task(id: string): Task | null { return this.tasks.find(id) }
   private own(parentId: string, callId: string): TaskCall {
     const call = this.store.get(callId)
     if (call.parentId !== parentId) throw new Rejection('task-call-forbidden', '这个任务不是当前会话派出的')

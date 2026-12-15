@@ -43,7 +43,7 @@ type Options = {
   pathEnv: string
   platform: NodeJS.Platform
   // Whether the tool has an account to run with; left out for one that has none to have.
-  signedIn: Partial<Record<EnvironmentTool, () => Promise<boolean | null>>>
+  signedIn: Partial<Record<EnvironmentTool, (defaultSignedIn?: boolean | null) => Promise<boolean | null>>>
   authentication?: Partial<Record<EnvironmentTool, () => Promise<Pick<EnvironmentCheck, 'signedIn' | 'authSource'>>>>
   applicationDirs?: string[]
   now?: () => number
@@ -219,15 +219,21 @@ export class EnvironmentService {
 
   private async detectTool(tool: EnvironmentTool): Promise<EnvironmentCheck> {
     const { pathEnv, platform, signedIn, authentication } = this.options
-    const detect = isAgentKind(tool) ? adapterOf(tool).detect : undefined
+    const adapter = isAgentKind(tool) ? adapterOf(tool) : undefined
+    const detect = adapter?.detect
     if (detect) {
-      const detected = await detect(pathEnv, platform)
+      // One agent whose detection throws (a Windows shim only a shell could run) is that agent's
+      // problem, not every agent's: it is reported unknown and the rest are still checked.
+      const detected = await detect(pathEnv, platform).catch(async () => ({
+        status: 'unknown' as const, version: null, path: await findOnPath(tool, pathEnv, platform).catch(() => null), signedIn: null, problem: 'probe-failed' as const
+      }))
+      const login = detected.status === 'ok' && adapter?.nativeAccountLogin ? { nativeAccountLogin: true as const } : {}
       if (detected.status === 'ok' && detected.signedIn !== true) {
         const auth = authentication?.[tool]
-        const identity = auth ? await auth().catch(() => ({ signedIn: null })) : { signedIn: signedIn[tool] ? await signedIn[tool]().catch(() => null) : null }
-        if (identity.signedIn === true || (detected.signedIn === null && identity.signedIn !== null)) return { tool, ...detected, ...identity }
+        const identity = auth ? await auth().catch(() => ({ signedIn: null })) : { signedIn: signedIn[tool] ? await signedIn[tool](detected.signedIn).catch(() => null) : null }
+        if (identity.signedIn === true || (detected.signedIn === null && identity.signedIn !== null)) return { tool, ...detected, ...login, ...identity }
       }
-      return { tool, ...detected }
+      return { tool, ...detected, ...login }
     }
     const path = await findOnPath(tool, pathEnv, platform)
     if (!path) return { tool, status: 'missing', version: null, path: null, signedIn: null }

@@ -38,8 +38,9 @@
 .settings .settings-section-header p { max-width: 65ch; color: var(--text-muted); }
 /* Rows sit in a card a shade off the page, so each group reads as one thing. */
 .settings .settings-card { padding: 0 16px; border: 1px solid var(--border-2); border-radius: var(--radius-lg); background: color-mix(in srgb, var(--bg) 45%, var(--surface)); }
-.settings-section-tabs { padding: 14px 0; border-bottom: 1px solid var(--border); }
-.settings-section-tabs .segmented { width: fit-content; max-width: 100%; flex-wrap: wrap; }
+.settings-heading { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
+.settings-panel-tabs { margin-bottom: 24px; }
+.settings-panel-tabs .segmented { width: fit-content; max-width: 100%; flex-wrap: wrap; }
 .notification-settings-tabs { margin-bottom: 24px; }
 .notification-settings-tabs button[aria-selected='true'] { background: var(--accent-bg); color: var(--accent); font-weight: 500; }
 .settings .settings-card .settings-card { padding: 0; border: 0; border-radius: 0; background: transparent; }
@@ -332,6 +333,7 @@
 }
 .settings-quota-note { display: block; color: var(--text-muted); font-size: 12px; line-height: 1.5; }
 .settings-quota-note[data-problem] { color: var(--danger); }
+.account-checkin-feedback { display: inline; margin-left: 8px; color: var(--text); }
 .settings-quota-readout { display: flex; flex-wrap: wrap; gap: 12px 24px; min-width: 0; }
 .settings-quota-window { display: grid; grid-template-columns: auto 64px auto; align-items: center; gap: 4px 8px; max-width: 100%; font-size: 12px; color: var(--text-muted); }
 .settings-quota-window meter { width: 64px; height: 6px; border: 0; background: var(--fill-2); border-radius: 999px; }
@@ -466,6 +468,18 @@
 .mobile-relay-codes { display: flex; gap: 24px; flex-wrap: wrap; margin-top: 4px; }
 .mobile-relay-codes figure { display: flex; flex-direction: column; align-items: center; gap: 6px; margin: 0; }
 .mobile-relay-reveal { width: 168px; height: 168px; }
+.mobile-bridge-status { padding: 12px 16px 16px; background: var(--fill); border-radius: var(--radius); }
+.settings .mobile-bridge-hint { max-width: none; }
+.mobile-bridge-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mobile-bridge-state { display: flex; align-items: baseline; gap: 8px; overflow-wrap: anywhere; }
+.mobile-bridge-sponsor { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.mobile-bridge-sponsor p { flex: 1 1 240px; margin: 0; }
+.button.mobile-bridge-sponsor-button { color: var(--accent); background: var(--accent-bg); border-color: transparent; }
+.button.mobile-bridge-sponsor-button:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-bg); }
+.mobile-bridge-sponsor-button svg, .mobile-bridge-install svg { width: 16px; height: 16px; }
+.mobile-bridge-install { padding-top: 8px; border-top: 1px solid var(--border); }
+.mobile-bridge-install button[aria-expanded='false'] svg { transform: rotate(-90deg); }
+.mobile-bridge-install .mobile-relay-step { margin-top: 8px; }
 
 /* 运行位置: notes and diagnostics between settings rows. */
 .backend-location-block { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin: 0; padding: 14px 0; border-top: 1px solid var(--border); font-size: 12px; line-height: 1.6; color: var(--text-muted); }

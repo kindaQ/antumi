@@ -15,7 +15,7 @@ const TOOL_NAMES: Record<string, ToolName> = {
   Bash: 'command', commandExecution: 'command', Monitor: 'monitor', Read: 'read', imageView: 'viewImage', [CODEX_IMAGE_GENERATION]: 'generateImage',
   Write: 'write', Edit: 'edit', MultiEdit: 'edit', NotebookEdit: 'editNotebook', fileChange: 'modifyFiles', mcpToolCall: 'mcpTool',
   Grep: 'search', Glob: 'findFiles', WebFetch: 'readPage', WebSearch: 'searchWeb', webSearch: 'searchWeb', Task: 'subAgent', Agent: 'subAgent',
-  spawnAgent: 'subAgent', TodoWrite: 'toDos', ExitPlanMode: 'plan', [BROWSER_HOST_TOOL]: 'openWebsite',
+  spawnAgent: 'subAgent', TodoWrite: 'updateSteps', ExitPlanMode: 'plan', [BROWSER_HOST_TOOL]: 'openWebsite',
   // Cursor names a call only by its ACP kind.
   read: 'read', search: 'search', fetch: 'readPage', delete: 'deleteFile', move: 'moveFile', think: 'thinking'
 }

@@ -1,15 +1,17 @@
-import type { AgentProfile, AutoInvestigationRun, WorkbuddyPlugin, WorkFailureNotice } from '@antumi/protocol'
+import type { AgentProfile, AutoInvestigationInfo, AutoInvestigationRun, WorkbuddyPlugin, WorkFailureNotice } from '@antumi/protocol'
 import type { SearchCategory } from './search-palette'
 import { mergeCliStatuses } from './agent-cli-state'
 import { getLocale, t } from './i18n'
-import { accountsSupported, activeAccount, forChannels, isHelper, sourceRunStop, usageAccount, type AccountCredits, type AccountKey, type AgentAccounts } from '@antumi/protocol'
+import { accountsSupported, activeAccount, agentDescriptor, forChannels, isHelper, sourceRunStop, usageAccount, type AccountCheckin, type AccountCheckinClaim, type AccountCredits, type AccountKey, type AgentAccounts } from '@antumi/protocol'
 import { useEffect, useMemo, useState } from 'react'
 import { create } from 'zustand'
 import {
   RpcError,
+  RPC_ERROR,
   conversationFinished,
   USAGE_WINDOW_KINDS,
   connectRpc,
+  CoreEndpoint,
   coreUrl,
   type AgentCliStatus,
   type AgentKind,
@@ -59,7 +61,14 @@ import {
   type SquadRun,
   type SquadPlanRef,
   type PullRequestLink,
-  type PluginInfo
+  type PluginInfo,
+  CONFIG_TRANSFER_LEGACY_FILE_BYTES,
+  type ConfigTransferBundle,
+  type ConfigTransferCategory,
+  type ConfigTransferImportRequest,
+  type ConfigTransferImportResult,
+  type ConfigTransferPathMapping,
+  type ConfigTransferPreview
 } from '@antumi/protocol'
 import { findPluginPage, type PluginPageRef } from './plugin-pages'
 import { forgetPluginPageFiles } from './plugin-page-files'
@@ -145,6 +154,7 @@ export type CoreState = {
   conversationDraftCarry: DraftCarry | null
   // Group chats as core keeps them; empty on a core without them.
   agentProfiles: Record<string, AgentProfile>
+  agentProfilesUnavailable: boolean
   // The groups the Agents page files saved agents under, by name; empty on a core without them.
   agentGroups: AgentGroup[]
   // What each saved agent remembers, as core last listed it: asked for by whatever shows it (see
@@ -207,9 +217,11 @@ export type CoreState = {
   awake: ComputerAwakeStatus | null
   // How chats run, as core keeps them; null until core says, or on a core without them.
   chatSettings: ChatSettings | null
+  chatSettingsStatus: 'loading' | 'ready' | 'failed' | 'unsupported'
   // What core found of git and the agent CLIs; null until it says, or on a core that does not look.
   agentCli: Partial<Record<AgentKind, AgentCliStatus>>
   environment: Environment | null
+  environmentLoadFailed: boolean
   newTaskOpen: boolean
   // What the new task dialog starts from when it opens on a task already begun, as the board's quick add hands over.
   newTaskDraft: NewTaskDraft | null
@@ -219,6 +231,7 @@ export type CoreState = {
   settingsOpen: boolean
   // Which settings section to show when settings open; null keeps the first.
   settingsSection: string | null
+  settingsCodingRulesProject: string | null
   // The source inbox takes the right-hand pane instead of a task.
   inboxOpen: boolean
   // The inbox tab last shown, as an inboxKey; the tabs appear once two sources are signed in.
@@ -328,6 +341,7 @@ export const useCore = create<CoreState>()(() => ({
   conversationDraftIssue: null,
   conversationDraftFrom: null,
   agentProfiles: {},
+  agentProfilesUnavailable: false,
   agentGroups: [],
   agentMemories: {},
   agentMemoryProblems: {},
@@ -366,14 +380,17 @@ export const useCore = create<CoreState>()(() => ({
   browser: null,
   awake: null,
   chatSettings: null,
+  chatSettingsStatus: 'loading',
   agentCli: {},
   environment: null,
+  environmentLoadFailed: false,
   newTaskOpen: false,
   newTaskDraft: null,
   taskLaunchId: null,
   startingTasks: [],
   settingsOpen: false,
   settingsSection: null,
+  settingsCodingRulesProject: null,
   inboxOpen: false,
   inboxTab: null,
   gitPanelOpen: false,
@@ -570,6 +587,10 @@ export function openCodingRulesSettings(): void {
   setSettingsOpen(true, 'coding-rules')
 }
 
+export function openProjectCodingRules(projectPath: string): void {
+  setSettingsOpen(true, 'coding-rules', projectPath)
+}
+
 export function showSourceUpdates(target: SourceUpdateTarget): void {
   useCore.setState(target.kind === 'task'
     ? { inspectorOpen: true, taskInspectorTab: 'source' }
@@ -599,6 +620,20 @@ function utilityPanels(s: CoreState, order: UtilityPanelKind[], keepMaximized: b
 
 function openPanels(s: CoreState): UtilityPanelsOpen {
   return { browser: s.browserPanelOpen, terminal: s.terminalPanelOpen, ports: s.portsPanelOpen, files: s.filesPanelOpen, git: s.gitPanelOpen }
+}
+
+export function maximizedUtilityPanel(s: CoreState): UtilityPanelKind | undefined {
+  return s.browserPanelOpen && s.browserMaximized
+    ? 'browser'
+    : s.terminalPanelOpen && s.terminalMaximized
+      ? 'terminal'
+      : s.portsPanelOpen && s.portsMaximized
+        ? 'ports'
+        : s.filesPanelOpen && s.filesMaximized
+          ? 'files'
+          : s.gitPanelOpen && s.gitMaximized
+            ? 'git'
+            : undefined
 }
 
 // One panel brought up: below what is open, the top one going past two, and no other left
@@ -689,7 +724,7 @@ export async function installAgentCli(agent: AgentKind): Promise<Terminal | null
   return terminal
 }
 
-// Before an update on Windows, which needs every agent process gone: the idle ones go now, as they
+// Before an update on Windows or macOS, which needs every agent process gone: the idle ones go now, as they
 // would after their idle wait. A core without it leaves them, and the install names them.
 export async function releaseIdleChats(): Promise<void> {
   if (!useCore.getState().rpc?.features.includes('release-idle-chats')) return
@@ -699,6 +734,13 @@ export async function releaseIdleChats(): Promise<void> {
 // The list updates when core says so, through terminals.changed.
 export function closeTerminal(id: string): void {
   void perform((rpc) => rpc.call('terminals.close', { id }))
+}
+
+// Stopped, not closed: each tab keeps what it printed. Not waited on, as a command may take a while to end.
+export function stopTerminals(terminals: readonly Terminal[]): void {
+  for (const { id, conversationId } of terminals) {
+    if (conversationId) void perform((rpc) => rpc.call('terminals.stop', { conversationId, id }))
+  }
 }
 
 export function selectTerminal(id: string): void {
@@ -1187,6 +1229,11 @@ export function useDiscussionFormatsSupported(): boolean {
   return useCore((s) => s.rpc?.features.includes('discussion-formats') ?? false)
 }
 
+// Whether core runs a free group chat (Discussion.format free).
+export function useDiscussionFreeSupported(): boolean {
+  return useCore((s) => s.rpc?.features.includes('discussion-free') ?? false)
+}
+
 // A core that lets members join and leave a group chat midway, and one that changes its projects.
 export function useDiscussionMembersSupported(): boolean {
   return useCore((s) => s.rpc?.features.includes('discussion-members') ?? false)
@@ -1361,14 +1408,14 @@ export async function openChatWhileStarting(taskId: string, start: () => Promise
   }
 }
 
-export type NewTaskDraft = { title: string; repos: readonly string[]; agent: AgentKind | null; squadId?: string | null; profileId?: string | null; sourceDraft?: { conversationId: string; source: TaskSource; draft: SourceTaskDraft } }
+export type NewTaskDraft = { title: string; details?: string; repos: readonly string[]; agent: AgentKind | null; squadId?: string | null; profileId?: string | null; sourceDraft?: { conversationId: string; source: TaskSource; draft: SourceTaskDraft } }
 
 export function setNewTaskOpen(open: boolean, draft: NewTaskDraft | null = null): void {
   useCore.setState({ newTaskOpen: open, newTaskDraft: open ? draft : null })
 }
 
-export function setSettingsOpen(open: boolean, section: string | null = null): void {
-  useCore.setState({ settingsOpen: open, settingsSection: section, ...(open ? { overviewOpen: false } : {}) })
+export function setSettingsOpen(open: boolean, section: string | null = null, codingRulesProject: string | null = null): void {
+  useCore.setState({ settingsOpen: open, settingsSection: section, settingsCodingRulesProject: codingRulesProject, ...(open ? { overviewOpen: false } : {}) })
 }
 
 export function openGit(workspace?: string): void {
@@ -1533,6 +1580,10 @@ function withUsage(list: AgentUsage[], accounts: AgentAccounts | null): Pick<Cor
   return { accountUsage: list, usage: byAgent(list, accounts) }
 }
 
+function usageForKnownAccounts(list: AgentUsage[], accounts: AgentAccounts): AgentUsage[] {
+  return list.filter((entry) => !accountsSupported(entry.agent) || accounts.accounts.some((each) => each.agent === entry.agent && each.id === usageAccount(entry)))
+}
+
 export async function refreshUsage(): Promise<void> {
   const usage = await perform((rpc) => rpc.call('usage.refresh', { windowKinds: [...USAGE_WINDOW_KINDS] }))
   if (usage) {
@@ -1607,8 +1658,14 @@ export function useWorkbuddyPluginsSupported(): boolean {
   return useCore((s) => s.rpc?.features.includes('workbuddy-plugins') ?? false)
 }
 
-export function useAccountBrowserSignInSupported(): boolean {
-  return useCore((s) => s.rpc?.features.includes('account-browser-sign-in') ?? false)
+// The editions of an agent whose accounts core signs in in the browser: WorkBuddy's since account-browser-sign-in, those of any
+// agent's descriptor since account-browser-sign-in-agents. None where core does not.
+export function useAccountBrowserSignInEditions(agent: AgentKind): readonly string[] {
+  const offered = useCore((s) => {
+    const features = s.rpc?.features ?? []
+    return features.includes('account-browser-sign-in') && (Boolean(agentDescriptor(agent).accountCredits) || features.includes('account-browser-sign-in-agents'))
+  })
+  return offered ? agentDescriptor(agent).accountBrowserSignIn?.editions ?? [] : []
 }
 
 export async function clearAccountCredits(agent: AgentKind, id: string): Promise<void> {
@@ -1617,6 +1674,31 @@ export async function clearAccountCredits(agent: AgentKind, id: string): Promise
 
 export async function setAccountCheckin(agent: AgentKind, id: string, checkin: boolean): Promise<void> {
   await perform((rpc) => rpc.call('accounts.setCheckin', { agent, id, checkin }))
+}
+
+// Turns on or off the check-in of an agent whose accounts claim it with their own sign-in (TRAE's).
+export async function setAccountCheckinEnabled(agent: AgentKind, enabled: boolean): Promise<void> {
+  const accounts = await perform((rpc) => rpc.call('accounts.setCheckinEnabled', { agent, enabled }))
+  if (accounts) useCore.setState((s) => ({ accounts, ...withUsage(s.accountUsage, accounts) }))
+}
+
+// Today's check-in as core read it from the service; null when this core cannot read one.
+export async function accountCheckinStatus(agent: AgentKind, id: string): Promise<AccountCheckin | null> {
+  return await perform((rpc) => rpc.call('accounts.checkinStatus', { agent, id }))
+}
+
+// Claims today's, waiting for core to read the balance again when it did.
+export async function claimAccountCheckin(agent: AgentKind, id: string): Promise<AccountCheckinClaim | null> {
+  return await perform((rpc) => rpc.call('accounts.claimCheckin', { agent, id }))
+}
+
+export function useAccountCheckinStatusSupported(): boolean {
+  return useCore((s) => s.rpc?.features.includes('account-checkin-status') ?? false)
+}
+
+// Whether core reads and claims the check-in of an account with its own sign-in (descriptor accountCheckin: TRAE's).
+export function useAccountOwnCheckinSupported(): boolean {
+  return useCore((s) => s.rpc?.features.includes('account-own-checkin') ?? false)
 }
 
 // Whether core reads an account's credits with a token the user gives it (accounts.setCredits).
@@ -1633,9 +1715,10 @@ export function useAccountKeysSupported(): boolean {
   return useCore((s) => s.rpc?.features.includes('account-keys') ?? false)
 }
 
-export async function signInAccount(agent: AgentKind, id: string): Promise<void> {
+export async function signInAccount(agent: AgentKind, id: string): Promise<Terminal | null> {
   const terminal = await perform((rpc) => rpc.call('accounts.login', { agent, id }))
   if (terminal) showTerminalOf(terminal)
+  return terminal
 }
 
 export async function renameAccount(agent: AgentKind, id: string, label: string | null): Promise<void> {
@@ -1915,6 +1998,43 @@ export function useModelProvidersSupported(): boolean {
   return useCore((s) => s.rpc?.features.includes('model-providers') ?? false)
 }
 
+export function useConfigTransferSupported(): boolean {
+  return useCore((s) => s.rpc?.features.includes('config-transfer') ?? false)
+}
+
+export function exportConfigTransfer(categories?: ConfigTransferCategory[]): Promise<ConfigTransferBundle | null> {
+  return perform((rpc) => rpc.call('config.export', categories ? { categories } : {}))
+}
+
+// Cores that predate the hello field cap WebSocket requests at 4 MiB.
+const LEGACY_CORE_FRAME_BYTES = 4 * 1024 * 1024
+
+function configTransferRequestFits(method: 'config.previewImport' | 'config.import', params: unknown, maxFrameBytes: number): boolean {
+  // Use the maximum request ID width to cover IDs allocated by the shared RPC client.
+  const frame = JSON.stringify({ jsonrpc: '2.0', id: Number.MAX_SAFE_INTEGER, method, params })
+  return new TextEncoder().encode(frame).byteLength <= maxFrameBytes
+}
+
+export function previewConfigTransfer(content: string, pathMappings?: ConfigTransferPathMapping[]): Promise<ConfigTransferPreview | null> {
+  const params = pathMappings?.length ? { content, pathMappings } : { content }
+  return perform((rpc) => {
+    const oversizedLegacyFile = rpc.maxFrameBytes === undefined && new TextEncoder().encode(content).byteLength > CONFIG_TRANSFER_LEGACY_FILE_BYTES
+    if (oversizedLegacyFile || !configTransferRequestFits('config.previewImport', params, rpc.maxFrameBytes ?? LEGACY_CORE_FRAME_BYTES)) {
+      throw new Error(t('ConfigTransfer.tooLarge'))
+    }
+    return rpc.call('config.previewImport', params)
+  })
+}
+
+export function importConfigTransfer(params: ConfigTransferImportRequest): Promise<ConfigTransferImportResult | null> {
+  return perform((rpc) => {
+    if (!configTransferRequestFits('config.import', params, rpc.maxFrameBytes ?? LEGACY_CORE_FRAME_BYTES)) {
+      throw new Error(t('ConfigTransfer.tooLarge'))
+    }
+    return rpc.call('config.import', params)
+  })
+}
+
 export function useSessionImportSupported(): boolean {
   return useCore((s) => s.rpc?.features.includes('session-import') ?? false)
 }
@@ -1932,9 +2052,11 @@ export function useDashboardSupported(): boolean {
 }
 
 export async function setChatSettings(patch: Partial<ChatSettings>): Promise<boolean> {
-  const settings = await perform((rpc) => rpc.call('system.setChatSettings', patch))
-  if (settings) useCore.setState({ chatSettings: settings })
-  return Boolean(settings)
+  return Boolean(await perform(async (rpc) => {
+    const settings = await rpc.call('system.setChatSettings', patch)
+    receiveChatSettings(rpc, settings)
+    return settings
+  }))
 }
 
 export function useEnvironmentSupported(): boolean {
@@ -1943,8 +2065,12 @@ export function useEnvironmentSupported(): boolean {
 
 // Looks at the machine again, for the user who has just installed something.
 export async function refreshEnvironment(): Promise<void> {
-  const environment = await perform((rpc) => rpc.call('system.environment', { refresh: true }))
-  if (environment) useCore.setState({ environment })
+  await perform((rpc) => loadEnvironment(rpc, true))
+}
+
+export function retryEnvironment(): void {
+  const { rpc, environmentLoadFailed } = useCore.getState()
+  if (rpc && environmentLoadFailed) void loadEnvironment(rpc).catch(() => {})
 }
 
 export function useAwakeSupported(): boolean {
@@ -1991,7 +2117,7 @@ export async function loadCodingRules(rpc: RpcConnection): Promise<void> {
   codingRulesLoaded.add(rpc)
   const version = codingRulesVersion.get(rpc) ?? 0
   try {
-    const rules = await rpc.call('codingRules.list', {})
+    const rules = await startupDeadline(rpc.call('codingRules.list', {}))
     if (useCore.getState().rpc !== rpc) {
       codingRulesLoaded.delete(rpc)
       return
@@ -2106,10 +2232,10 @@ export async function refreshModelProviderQuota(id: string): Promise<void> {
 }
 
 // Runs an RPC action and turns a rejection into a visible, localized message.
-export async function perform<T>(action: (rpc: RpcConnection) => Promise<T>): Promise<T | null> {
+export async function perform<T>(action: (rpc: RpcConnection) => Promise<T>, onError = (error: string) => useCore.setState({ error })): Promise<T | null> {
   const { rpc } = useCore.getState()
   if (!rpc) {
-    useCore.setState({ error: t('coreStore.notConnectedToAntumiCore') })
+    onError(t('coreStore.notConnectedToAntumiCore'))
     return null
   }
   try {
@@ -2122,7 +2248,7 @@ export async function perform<T>(action: (rpc: RpcConnection) => Promise<T>): Pr
         : error instanceof Error
           ? error.message
           : String(error)
-    useCore.setState({ error: message })
+    onError(message)
     return null
   }
 }
@@ -2156,49 +2282,266 @@ export function updateTask(id: string, patch: Omit<RpcParams<'tasks.update'>, 'i
 }
 
 const RETRY_MS = 1000
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+let connectionSeq = 0
+let unsubscribeCoreReady: (() => void) | null = null
+
+export function startupDeadline<T>(request: Promise<T>, message = 'initial core data timed out', timeoutMs = 15_000): Promise<T> {
+  let deadline: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([
+    request,
+    new Promise<never>((_, reject) => { deadline = setTimeout(() => reject(new Error(message)), timeoutMs) })
+  ]).finally(() => clearTimeout(deadline))
+}
+
+function optionalStartupRead<T>(request: Promise<T>): Promise<T | undefined> {
+  return startupDeadline(request).catch(() => undefined)
+}
+
+const readingAgentProfiles = new WeakSet<RpcConnection>()
+
+export async function loadAgentProfiles(rpc: RpcConnection): Promise<boolean> {
+  if (useCore.getState().rpc !== rpc || readingAgentProfiles.has(rpc)) return false
+  readingAgentProfiles.add(rpc)
+  const changes = new Map<string, AgentProfile | null>()
+  const offChange = rpc.on('agentProfiles.changed', ({ profile }) => changes.set(profile.id, profile))
+  const offDelete = rpc.on('agentProfiles.deleted', ({ id }) => changes.set(id, null))
+  try {
+    const profiles = await optionalStartupRead(rpc.call('agentProfiles.list', {}))
+    if (!profiles || useCore.getState().rpc !== rpc) return false
+    useCore.setState({ agentProfiles: replaySummaryChanges(profiles, changes), agentProfilesUnavailable: false })
+    return true
+  } finally {
+    offChange()
+    offDelete()
+    readingAgentProfiles.delete(rpc)
+  }
+}
+
+let environmentRead: Promise<Environment> | null = null
+
+async function loadEnvironment(rpc: RpcConnection, refresh = false): Promise<void> {
+  const before = useCore.getState().environment
+  const request = startupDeadline(rpc.call('system.environment', refresh ? { refresh: true } : {}), 'agent detection timed out')
+  environmentRead = request
+  const isCurrent = () => {
+    const state = useCore.getState()
+    return state.rpc === rpc && state.environment === before && environmentRead === request
+  }
+  useCore.setState({ environmentLoadFailed: false })
+  try {
+    const environment = await request
+    if (isCurrent()) useCore.setState({ environment, environmentLoadFailed: false })
+  } catch (error) {
+    if (!isCurrent()) return
+    if (!before) useCore.setState({ environmentLoadFailed: true })
+    throw error
+  } finally {
+    if (environmentRead === request) environmentRead = null
+  }
+}
+
+function loadStartupQuota(rpc: RpcConnection): void {
+  const { accounts: previousAccounts, accountUsage: previousUsage } = useCore.getState()
+  if (rpc.features.includes('agent-accounts')) void optionalStartupRead(rpc.call('accounts.list', {})).then((accounts) => {
+    if (!accounts) return
+    useCore.setState((s) => {
+      if (s.rpc !== rpc || s.accounts !== previousAccounts) return s
+      return { accounts, ...(s.usage && withUsage(usageForKnownAccounts(s.accountUsage, accounts), accounts)) }
+    })
+  })
+  void optionalStartupRead(rpc.call('usage.list', { windowKinds: [...USAGE_WINDOW_KINDS] })).then((usage) => {
+    if (!usage) return
+    useCore.setState((s) => {
+      if (s.rpc !== rpc) return s
+      const latest = s.accountUsage.filter((entry) => !previousUsage.includes(entry))
+      const readings = [
+        ...usage.filter((entry) => !latest.some((one) => one.agent === entry.agent && usageAccount(one) === usageAccount(entry))),
+        ...latest
+      ]
+      // Only this connection's account list can rule out readings for removed accounts.
+      const accounts = s.accounts
+      return withUsage(accounts && accounts !== previousAccounts ? usageForKnownAccounts(readings, accounts) : readings, accounts)
+    })
+  })
+}
+
+function withSourceInvestigation(sources: SourceDescriptor[], { provider, instance, info }: { provider: string; instance: string; info: AutoInvestigationInfo }): SourceDescriptor[] {
+  return sources.map((source) => source.provider === provider ? {
+    ...source,
+    instances: source.instances.map((entry) => entry.instance === instance ? { ...entry, autoInvestigation: info } : entry)
+  } : source)
+}
+
+function receiveChatSettings(rpc: RpcConnection, settings: ChatSettings): void {
+  if (useCore.getState().rpc !== rpc) return
+  useCore.setState({ chatSettings: settings, chatSettingsStatus: 'ready' })
+  if (settings.codingRulesEnabled) watchCodingRules()
+}
+
+async function loadChatSettings(rpc: RpcConnection): Promise<void> {
+  const before = useCore.getState().chatSettings
+  const stillLoading = () => {
+    const s = useCore.getState()
+    return s.rpc === rpc && s.chatSettings === before && s.chatSettingsStatus === 'loading'
+  }
+  try {
+    const settings = await startupDeadline(rpc.call('system.chatSettings', {}))
+    if (stillLoading()) receiveChatSettings(rpc, settings)
+  } catch (error) {
+    if (stillLoading()) useCore.setState({
+      chatSettingsStatus: error instanceof RpcError && error.code === RPC_ERROR.methodNotFound ? 'unsupported' : 'failed'
+    })
+  }
+}
+
+export function retryChatSettings(): void {
+  const { rpc, chatSettingsStatus } = useCore.getState()
+  if (!rpc || chatSettingsStatus !== 'failed') return
+  useCore.setState({ chatSettingsStatus: 'loading' })
+  void loadChatSettings(rpc)
+}
 
 // One loop for the app's lifetime; survives core restarts (new port and token). The card of
-// waiting requests needs tasks, chats and active squad runs: it asks for nothing else, and starts
+// waiting requests needs tasks, chats, squads and active runs: it asks for nothing else, and starts
 // nothing (the browser host) that the main window already does.
 export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): void {
+  const mySeq = ++connectionSeq
+  unsubscribeCoreReady?.()
+  unsubscribeCoreReady = null
+
   const full = scope === 'app'
+  const withSquads = full || scope === 'requests'
   const withPetContext = scope === 'app' || scope === 'pet'
+
+  let readySeq = 0
+  let wakeTimer: (() => void) | null = null
+  let activeRpc: RpcConnection | null = null
+  let supersedeActiveRpc: (() => void) | null = null
+  let connectedEndpoint: { port: number; token: string } | null = null
+  let connectingEndpoint: { port: number; token: string } | null = null
+  let abortPendingConnect: (() => void) | null = null
+
+  const sameEndpoint = (a: { port: number; token: string } | null, b: { port: number; token: string } | null): boolean =>
+    a !== null && b !== null && a.port === b.port && a.token === b.token
+
+  const waitForRetry = (ms: number): Promise<boolean> => new Promise((resolve) => {
+    const done = (woken: boolean) => {
+      if (wakeTimer === wake) wakeTimer = null
+      clearTimeout(timer)
+      resolve(woken)
+    }
+    const wake = () => done(true)
+    const timer = setTimeout(() => done(false), ms)
+    wakeTimer = wake
+  })
+
+  const notifyReady = (raw: unknown) => {
+    if (mySeq !== connectionSeq) return
+    const parsed = CoreEndpoint.safeParse(raw)
+    if (!parsed.success || parsed.data.port < 1 || parsed.data.port > 65535 || parsed.data.token.length === 0) return
+    const incoming = { port: parsed.data.port, token: parsed.data.token }
+    // Ignore duplicate ready notifications for an already-connected or in-flight endpoint.
+    if (sameEndpoint(connectedEndpoint, incoming) || sameEndpoint(connectingEndpoint, incoming)) return
+    readySeq += 1
+    if (wakeTimer) {
+      wakeTimer()
+      return
+    }
+    // Abandon an in-flight connect attempt to a stale endpoint (for example, PID reuse on a closed
+    // port) as soon as main announces a newer core endpoint.
+    if (connectingEndpoint && !sameEndpoint(connectingEndpoint, incoming)) {
+      abortPendingConnect?.()
+      return
+    }
+    // While connected, confirm via resolveCoreEndpoint() that main switched to a different core
+    // before leaving the live connection (guards against delayed broadcasts or remote fallbacks).
+    if (connectedEndpoint && activeRpc && !sameEndpoint(connectedEndpoint, incoming)) {
+      const currentRpc = activeRpc
+      const currentEndpoint = connectedEndpoint
+      void resolveCoreEndpoint().then((latest) => {
+        if (mySeq !== connectionSeq || activeRpc !== currentRpc) return
+        if (latest && !sameEndpoint(currentEndpoint, latest)) {
+          supersedeActiveRpc?.()
+          currentRpc.close()
+        }
+      }, () => {})
+    }
+  }
+
+  unsubscribeCoreReady = typeof window !== 'undefined' ? window.antumi?.onCoreReady?.(notifyReady) ?? null : null
+
   void (async () => {
+    let retryMs = RETRY_MS
     for (;;) {
+      if (mySeq !== connectionSeq) break
+      const readyBefore = readySeq
       const endpoint = await resolveCoreEndpoint()
-      if (!endpoint) {
-        useCore.setState({ connection: 'waiting-for-core', connectionError: null, rpc: null })
-        await sleep(RETRY_MS)
+      if (mySeq !== connectionSeq) break
+      // A newer core-ready event arrived while resolveCoreEndpoint() was in flight (whether it
+      // returned null or a stale endpoint): re-read immediately instead of connecting to old data.
+      if (readySeq !== readyBefore) {
+        retryMs = RETRY_MS
         continue
       }
+      if (!endpoint) {
+        useCore.setState({ connection: 'waiting-for-core', connectionError: null, rpc: null })
+        const woken = await waitForRetry(RETRY_MS)
+        if (mySeq !== connectionSeq) break
+        if (woken) retryMs = RETRY_MS
+        continue
+      }
+      const attemptReadySeq = readySeq
       let opened: RpcConnection | null = null
+      let aborted = false
+      connectingEndpoint = { port: endpoint.port, token: endpoint.token }
       try {
         useCore.setState({ connection: 'connecting' })
-        const rpc = await connectRpc(coreUrl(endpoint))
+        const connectAborted = new Promise<never>((_resolve, reject) => {
+          abortPendingConnect = () => {
+            aborted = true
+            reject(new Error('superseded by newer core endpoint'))
+          }
+        })
+        const attempt = connectRpc(coreUrl(endpoint))
+        void attempt.then((late) => { if (aborted || mySeq !== connectionSeq) late.close() }, () => {})
+        const rpc = await Promise.race([attempt, connectAborted])
+        connectingEndpoint = null
+        abortPendingConnect = null
+        activeRpc = rpc
+        connectedEndpoint = { port: endpoint.port, token: endpoint.token }
         opened = rpc
+        let disconnected = false
+        const closed = rpc.closed.then(() => {
+          disconnected = true
+          if (useCore.getState().rpc === rpc) useCore.setState({ rpc: null })
+        })
+        const superseded = new Promise<void>((resolve) => {
+          supersedeActiveRpc = () => {
+            disconnected = true
+            if (useCore.getState().rpc === rpc) useCore.setState({ rpc: null })
+            resolve()
+          }
+        })
+        let summariesLoaded = false
         let initialized = false
         const taskChanges = new Map<string, Task | null>()
         const conversationChanges = new Map<string, Conversation | null>()
         let changedSchedules: ScheduledRun[] | null = null
         let changedRoutines: Routine[] | null = null
-        let changedChatSettings: ChatSettings | null = null
-        const runChanges = new Map<string, SquadRun | null>()
-        const squadChanges = new Map<string, Squad | null>()
-        const profileChanges = new Map<string, AgentProfile | null>()
+        const pendingChatSettings: { settings: ChatSettings | null } = { settings: null }
+        let runChanges: Map<string, SquadRun | null> | null = null
+        let squadChanges: Map<string, Squad | null> | null = null
         let changedPresets: DiscussionPreset[] | null = null
         let changedGroups: AgentGroup[] | null = null
-        let changedCodingRules: CodingRule[] | null = null
         if (full && rpc.features.includes('agent-groups')) rpc.on('agentGroups.changed', ({ groups }) => {
           if (!initialized) changedGroups = groups
           useCore.setState({ agentGroups: groups })
         })
         if (withPetContext) rpc.on('agentProfiles.changed', ({ profile }) => {
-          if (!initialized) profileChanges.set(profile.id, profile)
           useCore.setState((state) => ({ agentProfiles: { ...state.agentProfiles, [profile.id]: profile } }))
         })
         if (withPetContext && rpc.features.includes('agent-profile-deletion')) rpc.on('agentProfiles.deleted', ({ id }) => {
-          if (!initialized) profileChanges.set(id, null)
           memoryListings.get(rpc)?.delete(id)
           useCore.setState((state) => ({
             agentProfiles: without(state.agentProfiles, id),
@@ -2210,20 +2553,28 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
         if (full) rpc.on('agentMemories.changed', ({ profileId }) => {
           if (memoryListings.get(rpc)?.has(profileId)) void loadAgentMemories(rpc, profileId)
         })
+        let readingSources = false
+        let sourceListChanged = false
+        const sourceInvestigationChanges = new Map<string, Parameters<typeof withSourceInvestigation>[1]>()
         let sourceUpdateChanges: SourceUpdateSummary[] | null = null
-        const discussionChanges = new Map<string, Discussion | null>()
-        useCore.setState({ attentionSummaryLoading: true, attentionSummaryError: null, agentCli: {} })
-        if (full) rpc.on('squads.changed', ({ squad }) => {
-          if (!initialized) squadChanges.set(squad.id, squad)
+        const pullRequestChanges: CoreState['pullRequests'] = {}
+        let inboxChanges: CoreState['inboxes'] | null = null
+        let discussionChanges: Map<string, Discussion | null> | null = null
+        useCore.setState({
+          attentionSummaryLoading: true, attentionSummaryError: null, agentCli: {},
+          ...(full ? { accounts: null, usage: null, accountUsage: [] } : {})
+        })
+        if (withSquads) rpc.on('squads.changed', ({ squad }) => {
+          squadChanges?.set(squad.id, squad)
           useCore.setState((state) => ({ squads: { ...state.squads, [squad.id]: squad } }))
         })
         rpc.on('squads.runChanged', ({ run }) => {
-          if (!initialized) runChanges.set(run.id, run)
+          runChanges?.set(run.id, run)
           useCore.setState((state) => ({ squadRuns: { ...state.squadRuns, [run.id]: run } }))
         })
         if (full) rpc.on('git.changed', () => useCore.setState((s) => ({ gitRevision: s.gitRevision + 1 })))
         rpc.on('tasks.changed', ({ task }) => {
-          if (!initialized) taskChanges.set(task.id, task)
+          if (!summariesLoaded) taskChanges.set(task.id, task)
           useCore.setState((s) => ({ tasks: { ...s.tasks, [task.id]: task } }))
         })
         // A deletion notification is authoritative even when a list failed to load.
@@ -2235,20 +2586,20 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
         }
         rpc.on('tasks.deleted', ({ id }) => {
           forgetSidebarOrder(id)
-          if (!initialized) taskChanges.set(id, null)
+          if (!summariesLoaded) taskChanges.set(id, null)
           useCore.setState((s) => {
             const { [id]: _removed, ...tasks } = s.tasks
             return { tasks, squadRuns: Object.fromEntries(Object.entries(s.squadRuns).filter(([, run]) => run.taskId !== id)), selectedId: s.selectedId === id ? null : s.selectedId }
           })
         })
         rpc.on('conversations.changed', ({ conversation }) => {
-          if (!initialized) conversationChanges.set(conversation.id, conversation)
+          if (!summariesLoaded) conversationChanges.set(conversation.id, conversation)
           useCore.setState((s) => ({
             conversations: { ...s.conversations, [conversation.id]: conversation },
             ...(finishedUnseen(s, s.conversations[conversation.id], conversation) ? { unseen: { ...s.unseen, [conversation.id]: true } } : {})
           }))
           const state = useCore.getState()
-          if (initialized && conversation.taskId && state.tasks[conversation.taskId]?.sourceInvestigationConversationId === conversation.id) {
+          if (summariesLoaded && conversation.taskId && state.tasks[conversation.taskId]?.sourceInvestigationConversationId === conversation.id) {
             if (savedPanes()?.includes(conversation.id)) setSplitPanes(null)
             if (state.section === 'conversations' && state.selectedConversationId === conversation.id) selectTask(conversation.taskId, 'chat')
           }
@@ -2261,7 +2612,7 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
           const panes = savedPanes()
           const other = panes?.includes(id) ? closePane(panes, id) : null
           if (panes?.includes(id)) usePreferences.setState({ splitPanes: [], splitLast: [] })
-          if (!initialized) conversationChanges.set(id, null)
+          if (!summariesLoaded) conversationChanges.set(id, null)
           useCore.setState((s) => {
             const { [id]: _removed, ...conversations } = s.conversations
             const { [id]: _removedSnapshots, ...conversationRuleSnapshots } = s.conversationRuleSnapshots
@@ -2277,11 +2628,11 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
         if (full) rpc.on('browser.showTab', ({ tabId }) => showBrowserTab(tabId))
         if (full) rpc.on('system.awakeChanged', ({ status }) => useCore.setState({ awake: status }))
         if (full) rpc.on('system.chatSettingsChanged', ({ settings }) => {
-          changedChatSettings = settings
-          if (initialized) useCore.setState({ chatSettings: settings })
+          if (summariesLoaded) receiveChatSettings(rpc, settings)
+          else pendingChatSettings.settings = settings
         })
         if (full) rpc.on('system.agentCliChanged', ({ status }) => useCore.setState((s) => ({ agentCli: mergeCliStatuses(s.agentCli, [status]) })))
-        if (full) rpc.on('system.environmentChanged', ({ environment }) => useCore.setState({ environment }))
+        if (full) rpc.on('system.environmentChanged', ({ environment }) => useCore.setState({ environment, environmentLoadFailed: false }))
         if (full) rpc.on('browser.tabsChanged', ({ conversationId, tabs }) => receiveBrowserTabs(conversationId, tabs))
         if (full) rpc.on('usage.changed', ({ usage }) =>
           useCore.setState((s) => withUsage([...s.accountUsage.filter((entry) => entry.agent !== usage.agent || usageAccount(entry) !== usageAccount(usage)), usage], s.accounts))
@@ -2289,7 +2640,7 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
         if (full) rpc.on('accounts.changed', ({ accounts }) => useCore.setState((s) => ({
           accounts,
           // A reading of an account removed goes with it.
-          ...withUsage(s.accountUsage.filter((entry) => !accountsSupported(entry.agent) || accounts.accounts.some((each) => each.agent === entry.agent && each.id === usageAccount(entry))), accounts)
+          ...withUsage(usageForKnownAccounts(s.accountUsage, accounts), accounts)
         })))
         // A sign-in meant to add an account signed in as one already there and was dropped: say why, by the
         // other account's name, since the new one is gone from the list before anyone could read a mark on it.
@@ -2297,11 +2648,20 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
           const other = useCore.getState().accounts?.accounts.find((each) => each.agent === agent && each.id === same)
           showError(t('AgentAccounts.duplicate', { value1: other ? accountName(other) : same, value2: agentLabel(agent) }))
         })
-        if (full) rpc.on('sources.listChanged', ({ sources }) => useCore.setState({ sources }))
-        if (full) rpc.on('sources.autoInvestigationChanged', ({ provider, instance, info, run }) => useCore.setState((s) => ({
-          sources: s.sources?.map((source) => source.provider === provider ? { ...source, instances: source.instances.map((entry) => entry.instance === instance ? { ...entry, autoInvestigation: info } : entry) } : source) ?? null,
-          ...(run && (sourceRunStop(run) || expiredQuestion(run) || reworkNotice(run)) ? { sourceRunStopped: run } : {})
-        })))
+        if (full) rpc.on('sources.listChanged', ({ sources }) => {
+          if (readingSources) {
+            sourceListChanged = true
+            sourceInvestigationChanges.clear()
+          }
+          useCore.setState({ sources })
+        })
+        if (full) rpc.on('sources.autoInvestigationChanged', ({ run, ...change }) => {
+          if (readingSources && !sourceListChanged) sourceInvestigationChanges.set(inboxKey(change), change)
+          useCore.setState((s) => ({
+            sources: s.sources && withSourceInvestigation(s.sources, change),
+            ...(run && (sourceRunStop(run) || expiredQuestion(run) || reworkNotice(run)) ? { sourceRunStopped: run } : {})
+          }))
+        })
         // The last shell exiting puts the panel away, as closing the last tab would.
         if (full) rpc.on('terminals.changed', ({ terminals }) =>
           useCore.setState((s) => ({
@@ -2316,7 +2676,6 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
         if (full) rpc.on('chatCommands.changed', ({ commands }) => useCore.setState({ chatCommands: commands }))
         if (full && rpc.features.includes('coding-rules')) {
           rpc.on('codingRules.changed', ({ rules }) => {
-            if (!initialized) changedCodingRules = rules
             codingRulesVersion.set(rpc, (codingRulesVersion.get(rpc) ?? 0) + 1)
             codingRulesLoaded.add(rpc)
             useCore.setState({ codingRules: rules })
@@ -2345,12 +2704,12 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
           useCore.setState({ routines })
         })
         if (full) rpc.on('discussions.changed', ({ discussion }) => {
-          if (!initialized) discussionChanges.set(discussion.id, discussion)
+          discussionChanges?.set(discussion.id, discussion)
           useCore.setState((s) => ({ discussions: { ...s.discussions, [discussion.id]: discussion } }))
         })
         if (full) rpc.on('discussions.deleted', ({ id }) => {
           forgetSidebarOrder(id)
-          if (!initialized) discussionChanges.set(id, null)
+          discussionChanges?.set(id, null)
           forgetDiscussionPosts(id)
           saveDiscussionComposerDraft(id, EMPTY_DISCUSSION_DRAFT)
           useCore.setState((s) => {
@@ -2368,111 +2727,180 @@ export function startCoreConnection(scope: 'app' | 'requests' | 'pet' = 'app'): 
         })
         if (full) rpc.on('discussions.posts', ({ discussionId, posts }) => receiveDiscussionPosts(discussionId, posts))
         if (full) rpc.on('todos.changed', ({ conversationId, groups }) => receiveTodos(conversationId, groups))
-        if (full) rpc.on('pullRequests.changed', ({ taskId, links }) => useCore.setState((s) => ({ pullRequests: { ...s.pullRequests, [taskId]: links } })))
+        if (full) rpc.on('pullRequests.changed', ({ taskId, links }) => {
+          if (!initialized) pullRequestChanges[taskId] = links
+          useCore.setState((s) => ({ pullRequests: { ...s.pullRequests, [taskId]: links } }))
+        })
         if (full) rpc.on('sources.updatesChanged', ({ summaries }) => { sourceUpdateChanges = summaries; useCore.setState({ sourceUpdates: Object.fromEntries(summaries.map((summary) => [`${summary.target.kind}:${summary.target.id}`, summary])) }) })
         if (full) rpc.on('sources.writebackChanged', ({ writeback }) => useCore.setState((s) => ({ sourceWriteback: { ...s.sourceWriteback, [`${writeback.target.kind}:${writeback.target.id}`]: writeback } })))
-        if (full) rpc.on('sources.inboxChanged', ({ inbox }) =>
-          useCore.setState((s) => ({ inboxes: { ...s.inboxes, [inboxKey(inbox)]: inbox } }))
-        )
+        if (full) rpc.on('sources.inboxChanged', ({ inbox }) => {
+          const key = inboxKey(inbox)
+          if (inboxChanges) inboxChanges[key] = inbox
+          useCore.setState((s) => ({ inboxes: { ...s.inboxes, [key]: inbox } }))
+        })
         if (full) rpc.on('sources.loginPrompt', ({ flowId, promptId, prompt }) => patchLogin(flowId, () => ({ prompt: { promptId, prompt } })))
         if (full) rpc.on('sources.loginNotice', ({ flowId, notice }) => patchLogin(flowId, (login) => ({ notices: [...login.notices, notice] })))
         if (full) rpc.on('sources.loginFinished', ({ flowId, account, problem }) =>
           patchLogin(flowId, () => ({ prompt: null, result: { account, problem } }))
         )
-        const tasks = await rpc.call('tasks.list', {})
-        let conversations: Record<string, Conversation> | null = null
         let summaryError: string | null = null
-        try {
-          conversations = await fetchAttentionSummaries(rpc)
-        } catch (error) {
-          summaryError = error instanceof Error ? error.message : String(error)
+        const [tasks, conversations] = await startupDeadline(Promise.all([
+          rpc.call('tasks.list', {}),
+          fetchAttentionSummaries(rpc).catch((error) => { summaryError = error instanceof Error ? error.message : String(error); return null })
+        ]))
+        if (disconnected) throw new Error('connection closed')
+        const supportsChatSettings = full && rpc.features.includes('prompt-suggestions')
+        const supportsProfiles = withPetContext && rpc.features.includes('agent-profiles')
+        if (full) loadStartupQuota(rpc)
+        const { settings: changedChatSettings } = pendingChatSettings
+        useCore.setState((s) => ({
+          rpc, connection: 'connected', connectionError: null,
+          chatSettings: changedChatSettings,
+          chatSettingsStatus: changedChatSettings ? 'ready' : supportsChatSettings ? 'loading' : 'unsupported',
+          ...(full && !rpc.features.includes('model-providers') ? { modelProviders: [], providerQuotaAlerts: [] } : {}),
+          tasks: replaySummaryChanges(tasks, taskChanges),
+          conversations: replaySummaryChanges(Object.values(conversations ?? s.conversations), conversationChanges),
+          ...(rpc.features.includes('squads') ? {} : { squads: {}, squadRuns: {} }),
+          ...(full && rpc.features.includes('discussions') ? {} : { discussions: {} }),
+          agentProfilesUnavailable: supportsProfiles,
+          ...(supportsProfiles ? {} : { agentProfiles: {} }),
+          attentionSummaryMode: attentionSummaryMode(rpc), attentionSummaryLoading: false, attentionSummaryError: summaryError
+        }))
+        summariesLoaded = true
+        if (changedChatSettings?.codingRulesEnabled) watchCodingRules()
+        if (supportsChatSettings && !changedChatSettings) void loadChatSettings(rpc)
+        taskChanges.clear()
+        conversationChanges.clear()
+        retryMs = RETRY_MS
+        if (rpc.features.includes('squads')) {
+          const changes = runChanges = new Map()
+          void optionalStartupRead(rpc.call('squads.activeRuns', {})).then((runs) => {
+            runChanges = null
+            if (!runs) return
+            const merged = replaySummaryChanges(runs, changes)
+            useCore.setState((s) => s.rpc !== rpc ? s : {
+              squadRuns: Object.fromEntries(Object.entries(merged).filter(([, run]) => s.tasks[run.taskId]))
+            })
+          })
         }
-        const usage = full ? await rpc.call('usage.list', { windowKinds: [...USAGE_WINDOW_KINDS] }).catch(() => null) : null
-        const sources = full ? await rpc.call('sources.list', {}) : []
-        const modelProviders = full && rpc.features.includes('model-providers') ? await rpc.call('modelProviders.list', {}) : []
-        const sourceUpdates = full && rpc.features.includes('source-comments-v1') ? await rpc.call('sources.updateSummaries', {}) : []
-        const inboxes = full ? await rpc.call('sources.inbox', {}) : []
-        const pullRequestLinks = full && rpc.features.includes('pull-requests') ? await rpc.call('pullRequests.listAll', {}).catch(() => []) : []
-        const pullRequests: Record<string, PullRequestLink[]> = {}
-        for (const link of pullRequestLinks) (pullRequests[link.taskId] ??= []).push(link)
-        const terminals = full ? await rpc.call('terminals.list', {}).catch(() => []) : []
-        const terminalCommands = full && rpc.features.includes('terminal-commands') ? await rpc.call('terminalCommands.list', {}).catch(() => []) : []
+        if (supportsProfiles) void loadAgentProfiles(rpc)
+        if (withSquads && rpc.features.includes('squads')) {
+          const changes = squadChanges = new Map()
+          void optionalStartupRead(rpc.call('squads.list', {})).then((squads) => {
+            squadChanges = null
+            if (squads) useCore.setState((s) => s.rpc !== rpc ? s : { squads: replaySummaryChanges(squads, changes) })
+          })
+        }
+        if (full && rpc.features.includes('discussions')) {
+          const changes = discussionChanges = new Map()
+          void optionalStartupRead(rpc.call('discussions.list', {})).then((discussions) => {
+            discussionChanges = null
+            if (discussions) useCore.setState((s) => s.rpc !== rpc ? s : { discussions: replaySummaryChanges(discussions, changes) })
+          })
+        }
+        const beforeOptionalReads = useCore.getState()
+        if (full) void optionalStartupRead(rpc.call('terminals.list', {})).then((terminals) => {
+          if (!terminals) return
+          // A terminal change received during the read is newer than its snapshot.
+          useCore.setState((s) => s.rpc === rpc && s.terminals === beforeOptionalReads.terminals
+            ? { terminals, activeTerminalId: activeAmong(s.activeTerminalId, terminals) }
+            : s)
+        })
+        if (full && rpc.features.includes('model-providers')) void optionalStartupRead(rpc.call('modelProviders.list', {})).then((providers) => {
+          if (!providers) return
+          useCore.setState((s) => s.rpc === rpc && s.modelProviders === beforeOptionalReads.modelProviders
+            ? { modelProviders: providers, providerQuotaAlerts: providerAlertsStillRelevant(s.providerQuotaAlerts, providers) }
+            : s)
+        })
         // Asked only of a core that has one, and never waited for: it starts the host when it is down.
         if (full && rpc.features.includes('browser')) void rpc.call('browser.status', {}).then((status) => useCore.setState({ browser: status })).catch(() => {})
         if (full && rpc.features.includes('bookmarks')) void rpc.call('bookmarks.list', {}).then((bookmarks) => useCore.setState({ bookmarks })).catch(() => {})
         if (full && rpc.features.includes('keep-awake')) void rpc.call('system.awakeStatus', {}).then((awake) => useCore.setState({ awake })).catch(() => {})
         // What is left to do everywhere, for the overview; todos.changed keeps it current.
         if (full && rpc.features.includes('todo-overview')) void rpc.call('todos.open', {}).then((open) => open.forEach(({ conversationId, groups }) => receiveTodos(conversationId, groups))).catch(() => {})
-        const chatSettings = full && rpc.features.includes('prompt-suggestions') ? await rpc.call('system.chatSettings', {}).catch(() => null) : null
-        const schedules = full && rpc.features.includes('schedules') ? await rpc.call('schedules.list', {}).catch(() => []) : []
-        const routines = full && rpc.features.includes('routines') ? await rpc.call('routines.list', {}).catch(() => []) : []
-        const activeSquadRuns = rpc.features.includes('squads') ? await rpc.call('squads.activeRuns', {}) : []
-        const agentProfiles = withPetContext && rpc.features.includes('agent-profiles') ? await rpc.call('agentProfiles.list', {}) : []
-        const squads = full && rpc.features.includes('squads') ? await rpc.call('squads.list', {}) : []
-        const discussions = full && rpc.features.includes('discussions') ? await rpc.call('discussions.list', {}).catch(() => []) : []
-        const discussionPresets = full && rpc.features.includes('discussion-presets') ? await rpc.call('discussionPresets.list', {}).catch(() => []) : []
-        const agentGroups = full && rpc.features.includes('agent-groups') ? await rpc.call('agentGroups.list', {}).catch(() => []) : []
         if (full && rpc.features.includes('chat-commands')) void rpc.call('chatCommands.list', {}).then((chatCommands) => useCore.setState({ chatCommands })).catch(() => {})
-        const initialCodingRules = full && rpc.features.includes('coding-rules') && (changedChatSettings ?? chatSettings)?.codingRulesEnabled
-          ? await rpc.call('codingRules.list', {}).catch(() => null)
-          : null
-        if (changedCodingRules !== null || initialCodingRules !== null) codingRulesLoaded.add(rpc)
         if (full && rpc.features.includes('skills-library')) void rpc.call('skills.list', {}).then((skillRepos) => useCore.setState({ skillRepos })).catch(() => {})
         if (full && rpc.features.includes('mcp-servers')) void rpc.call('mcpServers.list', {}).then((mcpServers) => useCore.setState({ mcpServers })).catch(() => {})
         // A list that answers after a change was announced would be the older of the two.
         if (full && rpc.features.includes('plugins')) void rpc.call('plugins.list', {}).then((plugins) => { if (!pluginsChanged) receivePlugins(plugins) }).catch(() => {})
-        const accounts = full && rpc.features.includes('agent-accounts') ? await rpc.call('accounts.list', {}).catch(() => null) : null
-        if (full && rpc.features.includes('environment')) void rpc.call('system.environment', {}).then((environment) => useCore.setState({ environment })).catch(() => {})
-        useCore.setState((s) => ({
-          rpc,
-          connection: 'connected',
-          connectionError: null,
-          tasks: replaySummaryChanges(tasks, taskChanges),
-          conversations: replaySummaryChanges(Object.values(conversations ?? s.conversations), conversationChanges),
-          schedules: changedSchedules ?? schedules,
-          routines: changedRoutines ?? routines,
-          ...(full ? { chatSettings: changedChatSettings ?? chatSettings } : {}),
-          ...(full && (changedCodingRules !== null || initialCodingRules !== null) ? { codingRules: changedCodingRules ?? initialCodingRules ?? [] } : {}),
-          agentProfiles: replaySummaryChanges(agentProfiles, profileChanges),
-          squads: replaySummaryChanges(squads, squadChanges),
-          squadRuns: replaySummaryChanges(activeSquadRuns, runChanges),
-          discussions: replaySummaryChanges(discussions, discussionChanges),
-          discussionPresets: changedPresets ?? discussionPresets,
-          agentGroups: changedGroups ?? agentGroups,
-          attentionSummaryMode: attentionSummaryMode(rpc),
-          attentionSummaryLoading: false,
-          attentionSummaryError: summaryError,
-          accounts,
-          ...(usage ? withUsage(usage, accounts) : { usage: null, accountUsage: [] }),
-          sources,
-          pullRequests,
-          modelProviders,
-          providerQuotaAlerts: providerAlertsStillRelevant(s.providerQuotaAlerts, modelProviders),
-          sourceUpdates: Object.fromEntries((sourceUpdateChanges ?? sourceUpdates).map((summary) => [`${summary.target.kind}:${summary.target.id}`, summary])),
-          inboxes: Object.fromEntries(inboxes.map((inbox) => [inboxKey(inbox), inbox])),
-          terminals,
-          activeTerminalId: activeAmong(s.activeTerminalId, terminals),
-          terminalCommands,
-          ...(s.inboxOpen && !inboxes.some((inbox) => inbox.active) ? OVERVIEW : {}),
-          ...(rpc.features.includes('plugins') ? {} : { plugins: null }),
-          // A core without pages (an older one, after a restart) has none to show.
-          ...(s.section === 'plugin' && !rpc.features.includes('plugin-pages') ? { section: 'conversations' as const, pluginPage: null } : {})
-        }))
+        if (full && rpc.features.includes('environment')) void loadEnvironment(rpc).catch(() => {})
+        if (full) {
+          readingSources = true
+          void optionalStartupRead(rpc.call('sources.list', {})).then((sources) => {
+            readingSources = false
+            if (!sourceListChanged) useCore.setState((s) => {
+              if (s.rpc !== rpc || (!sources && s.sources)) return s
+              return { sources: [...sourceInvestigationChanges.values()].reduce(withSourceInvestigation, sources ?? []) }
+            })
+            sourceInvestigationChanges.clear()
+          })
+          inboxChanges = {}
+          void optionalStartupRead(rpc.call('sources.inbox', {})).then((inboxes) => {
+            const changes = inboxChanges
+            inboxChanges = null
+            if (!inboxes) return
+            const currentInboxes = { ...Object.fromEntries(inboxes.map((inbox) => [inboxKey(inbox), inbox])), ...changes }
+            useCore.setState((s) => s.rpc !== rpc ? s : {
+              inboxes: currentInboxes,
+              ...(s.inboxOpen && !Object.values(currentInboxes).some((inbox) => inbox.active) ? OVERVIEW : {})
+            })
+          })
+        }
+        const [sourceUpdates, pullRequestLinks, terminalCommands, schedules, routines, discussionPresets, agentGroups] = await Promise.all([
+          full && rpc.features.includes('source-comments-v1') ? optionalStartupRead(rpc.call('sources.updateSummaries', {})) : undefined,
+          full && rpc.features.includes('pull-requests') ? optionalStartupRead(rpc.call('pullRequests.listAll', {})) : undefined,
+          full && rpc.features.includes('terminal-commands') ? optionalStartupRead(rpc.call('terminalCommands.list', {})) : undefined,
+          full && rpc.features.includes('schedules') ? optionalStartupRead(rpc.call('schedules.list', {})) : undefined,
+          full && rpc.features.includes('routines') ? optionalStartupRead(rpc.call('routines.list', {})) : undefined,
+          full && rpc.features.includes('discussion-presets') ? optionalStartupRead(rpc.call('discussionPresets.list', {})) : undefined,
+          full && rpc.features.includes('agent-groups') ? optionalStartupRead(rpc.call('agentGroups.list', {})) : undefined
+        ])
+        const pullRequests: Record<string, PullRequestLink[]> = {}
+        for (const link of pullRequestLinks ?? []) (pullRequests[link.taskId] ??= []).push(link)
+        useCore.setState((s) => {
+          // Closing the connection releases pending optional reads without a snapshot.
+          if (s.rpc !== rpc) return s
+          return {
+            schedules: changedSchedules ?? schedules ?? [],
+            routines: changedRoutines ?? routines ?? [],
+            discussionPresets: changedPresets ?? discussionPresets ?? [],
+            agentGroups: changedGroups ?? agentGroups ?? [],
+            pullRequests: { ...pullRequests, ...pullRequestChanges },
+            sourceUpdates: Object.fromEntries((sourceUpdateChanges ?? sourceUpdates ?? []).map((summary) => [`${summary.target.kind}:${summary.target.id}`, summary])),
+            terminalCommands: s.terminalCommands === beforeOptionalReads.terminalCommands ? terminalCommands ?? [] : s.terminalCommands,
+            ...(rpc.features.includes('plugins') ? {} : { plugins: null }),
+            // A core without pages (an older one, after a restart) has none to show.
+            ...(s.section === 'plugin' && !rpc.features.includes('plugin-pages') ? { section: 'conversations' as const, pluginPage: null } : {})
+          }
+        })
         initialized = true
-        taskChanges.clear()
-        conversationChanges.clear()
-        await rpc.closed
+        await Promise.race([closed, superseded])
       } catch (error) {
         // A connection that failed while loading stays open otherwise, one more for every retry.
         opened?.close()
-        const failure = connectionFailure(error)
-        // Said once per reason, not every second.
-        if (failure !== useCore.getState().connectionError) console.warn('[antumi] cannot use core', error)
-        useCore.setState({ connectionError: failure })
+        if (!aborted) {
+          const failure = connectionFailure(error)
+          // Said once per reason, not every second.
+          if (failure !== useCore.getState().connectionError) console.warn('[antumi] cannot use core', error)
+          useCore.setState({ connectionError: failure })
+        }
+      } finally {
+        connectingEndpoint = null
+        abortPendingConnect = null
+        activeRpc = null
+        supersedeActiveRpc = null
+        connectedEndpoint = null
       }
+      if (mySeq !== connectionSeq) break
       // A sign-in belongs to the connection that started it; core has dropped it.
-      useCore.setState({ rpc: null, connection: 'connecting', login: null, environment: null, chatSettings: null, codingRules: [], conversationRuleSnapshots: {} })
-      await sleep(RETRY_MS)
+      useCore.setState({ rpc: null, connection: 'connecting', login: null, environment: null, environmentLoadFailed: false, chatSettings: null, chatSettingsStatus: 'loading', codingRules: [], conversationRuleSnapshots: {} })
+      if (readySeq !== attemptReadySeq) {
+        retryMs = RETRY_MS
+        continue
+      }
+      const woken = await waitForRetry(retryMs)
+      if (mySeq !== connectionSeq) break
+      retryMs = woken ? RETRY_MS : Math.min(retryMs * 2, 15_000)
     }
   })()
 }

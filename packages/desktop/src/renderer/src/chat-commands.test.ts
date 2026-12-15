@@ -16,14 +16,14 @@ describe('commandQuery & commandRange', () => {
     expect(commandQuery('/')).toBe('')
     expect(commandQuery('/rev')).toBe('rev')
     expect(commandQuery('/review main')).toBeNull()
-    expect(commandRange('/', 1)).toEqual({ start: 0, end: 1, query: '', leading: true })
-    expect(commandRange('/rev 检查方案', 4)).toEqual({ start: 0, end: 4, query: 'rev', leading: true })
-    expect(commandRange('hi /rev', 7)).toEqual({ start: 3, end: 7, query: 'rev', leading: false })
-    expect(commandRange('先用 /rev检查方案', 7)).toEqual({ start: 3, end: 7, query: 'rev', leading: false })
+    expect(commandRange('/', 1)).toEqual({ start: 0, end: 1, query: '', leadingSlash: true })
+    expect(commandRange('/rev 检查方案', 4)).toEqual({ start: 0, end: 4, query: 'rev', leadingSlash: true })
+    expect(commandRange('hi /rev', 7)).toEqual({ start: 3, end: 7, query: 'rev', leadingSlash: false })
+    expect(commandRange('先用 /rev检查方案', 7)).toEqual({ start: 3, end: 7, query: 'rev', leadingSlash: false })
     expect(commandRange('先用/rev检查方案', 6)).toBeNull()
     expect(commandRange('前端/后端', 5)).toBeNull()
     expect(commandRange('(/rev', 5)).toBeNull()
-    expect(commandRange('/skill-a /sk', 12)).toEqual({ start: 9, end: 12, query: 'sk', leading: false })
+    expect(commandRange('/skill-a /sk', 12)).toEqual({ start: 9, end: 12, query: 'sk', leadingSlash: false })
     expect(commandRange('请检查 /tmp/rev', 12)).toBeNull()
     expect(commandRange('https://example.com/docs', 24)).toBeNull()
     expect(commandRange('src/app.ts', 10)).toBeNull()
@@ -32,7 +32,7 @@ describe('commandQuery & commandRange', () => {
     expect(commandRange('//', 2)).toBeNull()
     expect(commandRange('', 0)).toBeNull()
     expect(commandRange('文档/', 3, [{ start: 0, end: 3 }])).toBeNull()
-    expect(commandRange('a.ts /sk', 8, [{ start: 0, end: 4 }])).toEqual({ start: 5, end: 8, query: 'sk', leading: false })
+    expect(commandRange('a.ts /sk', 8, [{ start: 0, end: 4 }])).toEqual({ start: 5, end: 8, query: 'sk', leadingSlash: false })
   })
 })
 
@@ -51,6 +51,17 @@ describe('offeredCommands & insertCommand', () => {
     const middle = commandRange('先用 /', 4)!
     expect(offeredCommands(entries, leading).map((entry) => entry.name)).toEqual(['fix', 'compact', 'skill-a', 'skill-b'])
     expect(offeredCommands(entries, middle).map((entry) => entry.name)).toEqual(['skill-a'])
+  })
+
+  it.each(['/', '$'])('completes an inline %s query as native skill text', (sign) => {
+    const text = `帮我使用 ${sign}skill 请检查`
+    const range = commandRange(text, text.indexOf(' 请检查'))!
+    const picks = offeredCommands(entries, range)
+    expect(picks.map(entry => entry.name)).toEqual(['skill-a'])
+    const pick = commandSelection(picks[0]!, false, '$')
+    expect(insertCommand(text, range, pick.text).text).toBe('帮我使用 $skill-a 请检查')
+    expect(commandRange(`帮我使用${sign}skill`)).toBeNull()
+    expect(offeredCommands(entries, commandRange('$')!)).toEqual(picks)
   })
 
   it('replaces only the active /query, preserves surrounding text, and supports consecutive skill picks', () => {

@@ -26,6 +26,11 @@ describe('mobile request failures', () => {
     expect(requestFailure(new RpcError('no routine', -32000, 'routine-not-found'))).toBe(t('routineUnavailable'))
   })
 
+  it('says a provider switch waits for the previous gateway instead of a busy conversation', () => {
+    expect(requestFailure(new RpcError('the previous gateway is still running', -32000, 'provider-route-busy'))).toBe(t('providerRouteBusy'))
+    expect(requestFailure(new RpcError('the previous gateway is still running', -32000, 'provider-route-busy'))).not.toBe(t('chatBusy'))
+  })
+
   it('keeps ordinary server and transport errors readable', () => {
     expect(requestFailure(new RpcError('not allowed', -32000, 'mobile-not-allowed'))).toBe(t('error', { message: 'not allowed' }))
     expect(requestFailure(new Error('connection closed'))).toBe(t('error', { message: 'connection closed' }))

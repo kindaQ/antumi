@@ -1,5 +1,5 @@
 import { useEffect, useMemo, type JSX } from 'react'
-import type { ChatItem, Conversation } from '@antumi/protocol'
+import type { ChatItem, Conversation, Task } from '@antumi/protocol'
 import type { ActionableTarget } from '../attention'
 import { pathShortener } from '../chat-state'
 import { useWatchedChat } from '../chat-watch'
@@ -10,11 +10,13 @@ import { usePreferences } from '../preferences'
 import { projectName } from '../project-names'
 import { popupKind, popupLabel, type PopupEntry, type PopupKind } from '../request-popup'
 import { ChatSurfaceContext, type ChatSurface } from './chat-surface'
+import { hasUnfinishedDependencies } from './task-plan-actions'
 import { PendingRequests } from './ChatDock'
 import { ChatRoots } from './ChatMarkdown'
 import type { RequestItem } from './ChatRequestCards'
 import { ChatPaths } from './ChatToolCard'
 import { scheduleErrorToastDismiss } from './ErrorToast'
+import { ProfileAvatar } from './AgentAvatar'
 import { AgentIcon, ChevronRightIcon, CloseIcon, DocumentIcon, HelpIcon, LockIcon, PopInIcon } from './icons'
 import './pet-companion.css'
 
@@ -25,9 +27,10 @@ const KIND_ICON: Record<PopupKind, JSX.Element> = {
   permission: <LockIcon />
 }
 
-function buildSurface(entry: PopupEntry, conversation: Conversation | undefined, onOpenTarget: (target: ActionableTarget) => void): ChatSurface {
+function buildSurface(entry: PopupEntry, conversation: Conversation | undefined, tasks: Record<string, Task>, onOpenTarget: (target: ActionableTarget) => void): ChatSurface {
   const open = () => onOpenTarget(entry.target)
   const { target } = entry
+  const task = target.kind === 'task' ? tasks[target.id] : undefined
   return {
     inspector: target.kind === 'task' ? 'task' : 'conversation',
     showPlan: open,
@@ -39,6 +42,7 @@ function buildSurface(entry: PopupEntry, conversation: Conversation | undefined,
     changesHint: '',
     prepareSend: async () => false,
     sendBlocker: null,
+    planSaveReason: task && conversation?.planOnly && hasUnfinishedDependencies(task, tasks) ? 'dependencies' : undefined,
     savePlan: target.kind === 'task' && conversation?.planOnly
       ? async (item) => {
           await perform((rpc) => rpc.call('tasks.savePlan', { id: target.id, stageId: item.stageId, requestId: item.requestId }))
@@ -93,8 +97,8 @@ export function PetPermissionBubble({
   )
   const shorten = useMemo(() => pathShortener(roots), [roots, locale])
   const surface = useMemo(
-    () => (entry ? buildSurface(entry, conversation, onOpenTarget) : null),
-    [entry, conversation, onOpenTarget, locale]
+    () => (entry ? buildSurface(entry, conversation, tasks, onOpenTarget) : null),
+    [entry, conversation, tasks, onOpenTarget, locale]
   )
 
   useEffect(() => (error ? scheduleErrorToastDismiss(dismissError).cancel : undefined), [error])
@@ -127,7 +131,7 @@ export function PetPermissionBubble({
           </div>
           <div className="pet-permission-sub">
             <span className="pet-permission-agent">
-              <AgentIcon agent={conversation.agent} />
+              {conversation.profile ? <ProfileAvatar profile={conversation.profile} /> : <AgentIcon agent={conversation.agent} />}
               <span>{agentName}</span>
             </span>
             {projectPath && (

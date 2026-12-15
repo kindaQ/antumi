@@ -80,7 +80,12 @@ describe('TRAE accounts', () => {
   it('reads the display name and stable identity from the verified sign-in', async () => {
     const auth = path.join(own, 'cli', 'auth.json')
     writeFileSync(auth, JSON.stringify({ trae: { user_name: ' me@work.com ', user_id: ' stable-id ', refresh_token: 'fixture-token' } }))
-    expect(await traeAccounts.checkIdentity?.(own)).toEqual({ email: 'me@work.com', identity: 'stable-id', signedIn: true })
+    expect(await traeAccounts.checkIdentity?.(own)).toEqual({ email: 'me@work.com', identity: 'stable-id', signedIn: true, site: null })
+    // The site, by the region it names: China's, or else the international one.
+    for (const [region, site] of [['CN', 'cn'], ['cn', 'cn'], ['SG', 'intl'], ['US', 'intl']] as const) {
+      writeFileSync(auth, JSON.stringify({ trae: { user_name: 'me', refresh_token: 'fixture-token', region } }))
+      expect(await traeAccounts.checkIdentity?.(own)).toMatchObject({ signedIn: true, site })
+    }
     writeFileSync(auth, JSON.stringify({ trae: { user_name: 'old name', user_id: 'stable-id' } }))
     expect(await traeAccounts.checkIdentity?.(own)).toEqual({ email: null, identity: null, signedIn: false })
   })

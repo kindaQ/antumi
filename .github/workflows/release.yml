@@ -32,6 +32,7 @@ jobs:
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
+          fetch-depth: 0
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
@@ -77,6 +78,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
+      - name: Check database upgrades from published versions
+        # Manual rebuilds can select a tag from before this check was added.
+        if: github.event_name != 'workflow_dispatch' || hashFiles('packages/core/scripts/check-release-upgrade.ts') != ''
+        run: pnpm --filter @antumi/core exec tsx scripts/check-release-upgrade.ts
       - uses: actions/upload-artifact@v7
         with:
           name: release-notes

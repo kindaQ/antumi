@@ -427,13 +427,13 @@ describe('AppUpdater', () => {
     expect(downloads()).toBe(1)
   })
 
-  it('only passes the last confirmed Windows blockers and reuses the downloaded installer', async () => {
+  it.each(['win32', 'darwin'] as const)('only passes the last confirmed %s blockers and reuses the downloaded installer', async (platform) => {
     const { restart, downloads } = updater([release('v0.19.5')], bytes)
     const blockers = [{ sessionId: 'one' }, { sessionId: 'two' }]
     const install = vi.fn<UpdaterOptions['install']>()
       .mockRejectedValueOnce(new InstallBlocked(blockers))
       .mockResolvedValue(undefined)
-    const instance = restart({ platform: 'win32', arch: 'x64', install })
+    const instance = restart({ platform, arch: platform === 'darwin' ? 'arm64' : 'x64', install })
     await instance.check()
     await instance.install(['one', 'two'])
     expect(install).not.toHaveBeenCalled()

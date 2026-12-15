@@ -2,8 +2,9 @@ import { SupportActions } from './ContactAuthor'
 import { t, tr } from '../i18n'
 import { useEffect, useRef, useState } from 'react'
 import { agentSupportsSquadPlanning, ChatPermissionMode, checkSquadStart, squadModes, type SquadPlanRef, type Task } from '@antumi/protocol'
-import { dismissError, openChatWhileStarting, perform, selectSquad, useCore, useReadsByInstruction, useSquadMemberModesSupported } from '../core-store'
+import { dismissError, openChatWhileStarting, selectSquad, useCore, useReadsByInstruction, useSquadMemberModesSupported } from '../core-store'
 import { useOccludesBrowser } from '../browser-occlusion'
+import { performStart } from '../start-report'
 import { reasonText } from '../labels'
 import { providerFor } from '../model-provider-choice'
 import { resolveSquadRoster, squadMemberModes, squadSeatIssues, rememberSquadMode, showSquadRun, squadModeLabel, squadModeVersion, squadReadOnlyIssueText } from '../squads'
@@ -29,7 +30,7 @@ export async function launchSquadTask({ taskId, squadId, mode, plan, planning }:
   const modeVersion = squadModeVersion(squadId)
   dismissError()
   useCore.setState({ taskLaunchId: null, squadPlan: null, squadLaunch: false })
-  const result = await openChatWhileStarting(taskId, () => perform((rpc) => rpc.call('squads.start', {
+  const result = await openChatWhileStarting(taskId, () => performStart(() => useCore.getState().tasks[taskId]?.conversationId, (rpc) => rpc.call('squads.start', {
     id: taskId, squadId, ...(mode ? { permissionMode: mode } : {}), allowBypass: true, ...(plan ? { plan } : {}), ...(planning ? { planFirst: true } : {})
   })))
   if (result) {

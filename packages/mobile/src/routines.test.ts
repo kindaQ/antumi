@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import type { Conversation } from '@antumi/protocol'
-import { groupedUnderRoutine } from './routines'
+import { groupedUnderRoutine, runError } from './routines'
+import { t } from './i18n'
 
 it('keeps routine conversations that need an answer in the main list', () => {
   const conversation: Conversation = {
@@ -15,4 +16,9 @@ it('keeps routine conversations that need an answer in the main list', () => {
     ...conversation,
     chat: { turn: 'idle', request: { requestId: 'question', kind: 'question', title: 'Choose a date', tool: null, decisions: [], open: 1, async: true } }
   }, routineIds)).toBe(false)
+})
+
+it('says why a routine run waits on a route in the user\'s words', () => {
+  expect(runError({ error: 'provider-route-busy' })).toBe(t('providerRouteBusy'))
+  expect(runError({ error: 'chat-busy' })).toBe(t('chatBusy'))
 })

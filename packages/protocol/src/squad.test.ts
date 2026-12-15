@@ -16,6 +16,15 @@ const fields = () => ({ name: 'Delivery', leaderId: id(1), members: [
   { id: id(3), name: 'Review', agent: 'cursor' as const, capability: 'readOnly' as const }
 ] })
 describe('squad contracts', () => {
+  it('changes only a run member’s model and effort, with an explicit reset to defaults', () => {
+    const params = rpcSchemas['squads.setMemberModel'].params
+    const pick = { id: id(4), memberId: id(1), model: 'flash', effort: null }
+    expect(params.parse({ ...pick, model: ' flash ', agent: 'codex', permissionMode: 'bypass', modelProvider: id(5) })).toEqual(pick)
+    expect(params.parse({ ...pick, model: null })).toEqual({ ...pick, model: null })
+    expect(params.safeParse({ ...pick, model: ' ' }).success).toBe(false)
+    expect(params.safeParse({ ...pick, effort: undefined }).success).toBe(false)
+  })
+
   it('holds up to eight members, the lead included', () => {
     const roster = (count: number) => [
       { id: id(1), name: 'Lead', agent: 'claude' as const, capability: 'readOnly' as const },

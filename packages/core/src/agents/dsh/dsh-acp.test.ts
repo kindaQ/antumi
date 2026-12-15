@@ -11,7 +11,7 @@ const reasoning = { id: 'reasoning_effort', category: 'thought_level', name: 'Re
 const configs = (effortConfig = reasoning) => [
   { id: 'model', category: 'model', name: 'Model', currentValue: model, options: [{ value: model, name: 'Test model' }] },
   effortConfig,
-  { id: 'antumi.permissionMode', category: 'mode', name: 'Mode', currentValue: 'ask', options: DSH_MODES.map((value) => ({ value, name: value })) }
+  { id: 'antumi.permissionMode', category: 'mode', name: 'Mode', currentValue: 'workspace-write', options: DSH_MODES.map((value) => ({ value, name: value })) }
 ]
 const initialized = { protocolVersion: 1, _meta: { antumiDshRuntime: DSH_RUNTIME_VERSION }, agentCapabilities: { sessionCapabilities: { resume: {}, additionalDirectories: {} } } }
 const items = <K extends ChatItem['kind']>(driver: AcpDriver, kind: K) => driver.items.list().filter((item): item is Extract<ChatItem, { kind: K }> => item.kind === kind)
@@ -44,7 +44,21 @@ describe('DeepSeek Harness ACP', () => {
     expect(driver.catalogComplete()).toBe(false)
     driver.apply({ dir: 'in', at: 3, frame: { id: 'dsh-models', result: { models: [] } } })
     expect(driver.catalogComplete()).toBe(true)
+    expect(driver.failure()).toBeNull()
     expect(driver.due()).toEqual([])
+  })
+
+  it.each([
+    [{ error: { code: -32602, message: 'Invalid params', data: { message: 'No API key' } } }, 'No API key'],
+    [{ result: {} }, 'DeepSeek Harness 返回了无效的模型列表']
+  ])('distinguishes a failed catalog response %j from an empty list', (response, message) => {
+    const driver = new AcpDriver(dshDialect, 'catalog', { cwd: '/project', extraDirs: [], resume: null }, true)
+    for (const frame of driver.due()) driver.apply({ dir: 'out', at: 0, frame })
+    driver.apply({ dir: 'in', at: 1, frame: { id: 'dsh-init', result: initialized } })
+    for (const frame of driver.due()) driver.apply({ dir: 'out', at: 2, frame })
+    driver.apply({ dir: 'in', at: 3, frame: { id: 'dsh-models', ...response } })
+    expect(driver.catalogComplete()).toBe(true)
+    expect(driver.failure()).toBe(message)
   })
 
   it('offers provider default as a selectable effort and sends its native empty value', () => {
@@ -121,7 +135,7 @@ describe('DeepSeek Harness ACP', () => {
     receive({ id: 'plan', method: '_antumi/plan', params: { sessionId: 'session', toolCallId: 'p', plan: '# Plan' } })
     expect(items(driver, 'approval').some(isPlanApproval)).toBe(true)
     const [switchMode] = driver.respond('string:plan', { decision: 'allow' })
-    expect(switchMode).toMatchObject({ method: 'session/set_config_option', params: { configId: 'antumi.permissionMode', value: 'acceptEdits' } })
+    expect(switchMode).toMatchObject({ method: 'session/set_config_option', params: { configId: 'antumi.permissionMode', value: 'workspace-write' } })
   })
 
   it('cannot approve a plan in a stage that is only allowed to plan', () => {

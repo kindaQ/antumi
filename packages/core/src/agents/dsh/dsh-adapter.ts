@@ -16,7 +16,7 @@ export const dsh: AgentAdapter = {
   command: dshCommand,
   providerModels: dshProviderModels,
   permissionModes: DSH_MODES,
-  fallbackMode: 'ask',
+  fallbackMode: 'workspace-write',
   session: { preassignedId: false, folderBound: true, nativeFork: 'none' },
   startTimeoutMs: 60_000,
   mcpApproval: 'antumi',
@@ -26,7 +26,7 @@ export const dsh: AgentAdapter = {
   maintenance: { packageName: '@deepseek-ai/dsh', checkedVersion: '0.2.2-rc.5' },
   launch: {
     mcp: (server, stage) => ({ ...server, args: [...server.args, ...(stage.planOnly ? ['--plan-only'] : [])] }),
-    prepare: (stage, _mcp, launch) => prepareDsh(stage, launch.provider !== undefined),
+    prepare: (stage, _mcp, launch) => prepareDsh(stage, launch.provider !== undefined, launch.isolatedHistory),
     ready: async () => {}
   },
   turns: { serialized: true, stopAfterCancel: { cancelGraceMs: 3000, termGraceMs: 2000 }, retryByRestart: true, denialAsMessage: true },

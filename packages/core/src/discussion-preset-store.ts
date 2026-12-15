@@ -38,9 +38,13 @@ export class DiscussionPresetStore {
     return this.list().find((preset) => preset.id !== excludeId && preset.name.trim().toLowerCase() === key) ?? null
   }
 
-  save(fields: DiscussionPresetFields, id?: string): DiscussionPreset {
+  // createWithId: a migration recreates the id it brought; a normal save names an id that must
+  // still be there, so a preset deleted meanwhile is refused rather than silently brought back.
+  save(fields: DiscussionPresetFields, id?: string, options: { createWithId?: boolean } = {}): DiscussionPreset {
     const at = this.now()
-    const base = id ? this.get(id) : { id: randomUUID(), createdAt: at }
+    const existing = id ? this.find(id) : null
+    if (id && !existing && !options.createWithId) throw new Rejection('discussion-preset-not-found', '群聊配置不存在')
+    const base = existing ?? { id: id ?? randomUUID(), createdAt: at }
     const preset = DiscussionPreset.parse({ ...base, ...DiscussionPresetFields.parse(fields), updatedAt: at })
     this.db.prepare('INSERT INTO discussion_presets (id, data) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data')
       .run(preset.id, JSON.stringify(preset))

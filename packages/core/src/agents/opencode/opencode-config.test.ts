@@ -1,6 +1,7 @@
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { opencodeConfig, OPENCODE_AUTO_AGENT, OPENCODE_BYPASS_AGENT, OPENCODE_READ_ONLY_AGENT } from './opencode-config'
+import { opencodeCatalogConfigFiles, opencodeConfig, OPENCODE_AUTO_AGENT, OPENCODE_BYPASS_AGENT, OPENCODE_READ_ONLY_AGENT } from './opencode-config'
+import { adapterOf } from '../index'
 
 const agents = (launch: Parameters<typeof opencodeConfig>[0]) => JSON.parse(opencodeConfig(launch)).agents
 
@@ -54,5 +55,38 @@ describe('OpenCode config Antumi adds', () => {
 
   it('points it at the skills bundle in the Agent Skills layout', () => {
     expect(JSON.parse(opencodeConfig({ skills: { dir: '/antumi/skills/bundles/abc' } })).skills).toEqual([path.join('/antumi/skills/bundles/abc', '.agents', 'skills')])
+  })
+
+  it('lists OpenCode 2 user config files for catalog freshness, honoring XDG and OpenCode overrides', () => {
+    const home = path.join('/users', 'tester')
+    expect(opencodeCatalogConfigFiles({}, home)).toEqual([
+      path.join(home, '.config', 'opencode', 'opencode.jsonc'),
+      path.join(home, '.config', 'opencode', 'opencode.json')
+    ])
+    expect(adapterOf('opencode').catalogConfigFiles).toBe(opencodeCatalogConfigFiles)
+
+    const xdgConfig = path.join('/custom', 'xdg-config')
+    const configDir = path.join('/custom', 'opencode-dir')
+    const duplicate = path.join(configDir, 'opencode.jsonc')
+    const extra = path.join('/custom', 'extra.jsonc')
+    expect(opencodeCatalogConfigFiles({
+      XDG_CONFIG_HOME: xdgConfig,
+      OPENCODE_CONFIG_DIR: configDir,
+      OPENCODE_CONFIG: duplicate
+    }, '/ignored')).toEqual([
+      path.join(xdgConfig, 'opencode', 'opencode.jsonc'),
+      path.join(xdgConfig, 'opencode', 'opencode.json'),
+      path.join(configDir, 'opencode.jsonc'),
+      path.join(configDir, 'opencode.json')
+    ])
+    expect(opencodeCatalogConfigFiles({
+      XDG_CONFIG_HOME: '   ',
+      OPENCODE_CONFIG_DIR: '  ',
+      OPENCODE_CONFIG: ` ${extra} `
+    }, '/home/me')).toEqual([
+      path.join('/home/me', '.config', 'opencode', 'opencode.jsonc'),
+      path.join('/home/me', '.config', 'opencode', 'opencode.json'),
+      extra
+    ])
   })
 })

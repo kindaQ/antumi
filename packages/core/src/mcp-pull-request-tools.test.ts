@@ -40,6 +40,8 @@ describe('pull request MCP tools', () => {
     const { status, create } = tools()
     expect(status.spec).toMatchObject({ name: PULL_REQUEST_TOOLS.status, annotations: { readOnlyHint: true, openWorldHint: false } })
     expect(create.spec).toMatchObject({ name: PULL_REQUEST_TOOLS.create, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } })
+    expect(status.spec.description).toContain('CNB')
+    expect(create.spec.description).toContain('CNB 不支持草稿 PR')
   })
 
   it('opens the pull request for the conversation, and says when the user is still to answer or said no', async () => {

@@ -44,8 +44,8 @@ describe('file editor', () => {
     useFileTabs.setState({ [KEY]: openedFile(EMPTY_FILE_TABS, { path: '/work/app/icon.SVG', root: '/work/app', relative: 'icon.SVG', kind: 'file' }, null) })
     const html = renderToStaticMarkup(createElement(FileEditor, { scope: SCOPE, updatedAt: 0, editor: true }))
     expect(html).toContain('SVG 显示方式')
-    expect(html).toContain('aria-checked="true">预览</button>')
-    expect(html).toContain('aria-checked="false">编辑</button>')
+    expect(html).toContain('aria-checked="true" tabindex="0">预览</button>')
+    expect(html).toContain('aria-checked="false" tabindex="-1">编辑</button>')
   })
 
   it('defaults Markdown to preview and keeps editing available in the file location bar', () => {
@@ -54,8 +54,8 @@ describe('file editor', () => {
       const html = renderToStaticMarkup(createElement(FileEditor, { scope: SCOPE, updatedAt: 0, editor: true }))
       expect(html.includes('Markdown 显示方式')).toBe(name !== 'app.ts')
       if (name !== 'app.ts') {
-        expect(html).toContain('aria-checked="true">预览</button>')
-        expect(html).toContain('aria-checked="false">编辑</button>')
+        expect(html).toContain('aria-checked="true" tabindex="0">预览</button>')
+        expect(html).toContain('aria-checked="false" tabindex="-1">编辑</button>')
       }
     }
   })

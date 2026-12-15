@@ -4,7 +4,7 @@ import { z } from 'zod'
 import type { PullRequestCheck, PullRequestComment, PullRequestMergeMethod, PullRequestRepo, PullRequestReview } from '@antumi/protocol'
 import { planLaunch } from '@antumi/protocol/node'
 import { HostError, isoTime as at, readTail, type CreatePullFields, type HostPull, type PullRequestHost } from './pull-request-host'
-import type { GitLabRemotes, RemoteLocation } from './pull-request-remote'
+import type { PullRequestRemotes, RemoteLocation } from './pull-request-remote'
 import type { SourceService } from './source-service'
 
 const execFileAsync = promisify(execFile)
@@ -221,7 +221,7 @@ export function gitlabLogTail(text: string, lines: number): string {
 // GitLab CLI's for the repo's host. Each project goes by the first that may push to it (Developer
 // or above), else the first that can read it. A token goes only to the instance it was configured
 // for; every request follows no redirect and gives up after TIMEOUT_MS; tokens never leave this class.
-export class GitLabClient implements PullRequestHost, GitLabRemotes {
+export class GitLabClient implements PullRequestHost, PullRequestRemotes {
   private readonly readGlab: NonNullable<Dependencies['glab']>
   private readonly fetch: typeof fetch
   private readonly now: () => number

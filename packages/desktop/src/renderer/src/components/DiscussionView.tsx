@@ -1,13 +1,15 @@
 import { localized, t, tr, useLocale } from '../i18n'
 import { useChatTypeface } from '../chat-typeface'
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { checkDiscussionAction, checkEditDiscussionProjects, checkRemoveDiscussionMember, currentTopic, MAX_DETAILS_LENGTH, memberLetter, researchRound, researchSteps, reviewRound, reviewSteps, stepwise, type ChatImage, type Discussion, type DiscussionAction, type DiscussionMember, type DiscussionPost, type DiscussionTextFile, type ReviewStep } from '@antumi/protocol'
-import { openDiscussionDraft, openDiscussionDraftWith, openOverview, openSaveDiscussionPreset, perform, selectTask, useCore, useDiscussionFormatsSupported, useDiscussionMembersSupported, useDiscussionPresetsSupported, useDiscussionProjectsSupported } from '../core-store'
+import { agentDescriptor, checkDiscussionAction, checkEditDiscussionProjects, checkRemoveDiscussionMember, currentTopic, memberLetter, researchRound, researchSteps, reviewRound, reviewSteps, stepwise, type ChatImage, type Discussion, type DiscussionAction, type DiscussionMember, type DiscussionPost, type DiscussionTextFile, type ReviewStep } from '@antumi/protocol'
+import { openDiscussionDraft, openDiscussionDraftWith, openOverview, openSaveDiscussionPreset, setNewTaskOpen, useCore, useDiscussionFormatsSupported, useDiscussionMembersSupported, useDiscussionPresetsSupported, useDiscussionProjectsSupported } from '../core-store'
 import { archiveDiscussion, controlDiscussion, discussionProgress, EVERYONE, loadDiscussionPosts, removeDiscussionMember, setDiscussionProjects, MEMBER_STATUS_LABEL, renameDiscussion, useDiscussionPosts } from '../discussions'
 import { useDiscussionComposer } from '../discussion-composer-drafts'
+import { replyTaskDraft, summaryTaskDraft } from '../discussion-task'
 import { messageTime, reasonText } from '../labels'
 import { setPreference, usePreferences } from '../preferences'
 import { ChatMarkdown } from './ChatMarkdown'
+import { effortLabel } from './ChatOptionsBar'
 import { DiscussionComposer, type DiscussionComposerHandle } from './DiscussionComposer'
 import { DiscussionDot } from './DiscussionActions'
 import { DiscussionRequests, openMember } from './AgentRequests'
@@ -42,6 +44,11 @@ const RESEARCH_ACTIONS: Partial<Record<DiscussionAction, { label: string; hint: 
   conclude: { label: t('DiscussionView.reportNow'), hint: t('DiscussionView.reportNowHint') }
 }))
 
+// A free chat's one action; a summary is asked of a member by name.
+const FREE_ACTIONS: Partial<Record<DiscussionAction, { label: string; hint: string }>> = localized(() => ({
+  stop: { label: t('DiscussionView.stop'), hint: t('DiscussionView.freeStopHint') }
+}))
+
 const RESEARCH_STAGE: Record<'split' | 'research' | 'report', string> = localized(() => ({
   split: t('DiscussionView.researchSplit'),
   research: t('DiscussionView.researchResearch'),
@@ -59,23 +66,16 @@ const KIND_LABEL: Partial<Record<DiscussionPost['kind'], string>> = localized(()
 
 const EMPTY_NAMES: readonly string[] = []
 
-// The summary as a task's details, for the conclusion to be carried out.
-async function taskFromSummary(discussion: Discussion, topic: string, summary: DiscussionPost): Promise<void> {
-  const details = [t('DiscussionView.conclusionsFromGroupChat', { value1: discussion.title }), '', t('DiscussionView.discussionTopic'), topic, '', summary.text].join('\n').slice(0, MAX_DETAILS_LENGTH)
-  const task = await perform((rpc) => rpc.call('tasks.create', { title: discussion.title, details, repos: discussion.projectPaths }))
-  if (task) selectTask(task.id)
+// The summary as a task's opening values, for the conclusion to be carried out. The form chooses
+// who develops it, so a conclusion can go to a team as readily as to one agent.
+function taskFromSummary(discussion: Discussion, topic: string, summary: DiscussionPost): void {
+  setNewTaskOpen(true, summaryTaskDraft(discussion, topic, summary))
 }
 
-// A member's answer to the user as a task's details: what was asked, and what it answered. Named
-// after the question, as the task is what it asked for.
-async function taskFromReply(discussion: Discussion, member: DiscussionMember | undefined, question: DiscussionPost | undefined, reply: DiscussionPost): Promise<void> {
-  const asked = question?.text.replace(/@\S+/g, '').trim() ?? ''
-  const name = member?.name ?? t('DiscussionDraft.members')
-  const title = (asked.split('\n').find((line) => line.trim()) ?? discussion.title).trim().slice(0, 80) || discussion.title
-  const details = [t('DiscussionView.sAnswerToYouInGroupChat', { value1: discussion.title, name: name }), ...(asked ? ['', t('DiscussionView.yourQuestion'), asked] : []), '', t('DiscussionView.sAnswer', { name: name }), reply.text]
-    .join('\n').slice(0, MAX_DETAILS_LENGTH)
-  const task = await perform((rpc) => rpc.call('tasks.create', { title, details, repos: discussion.projectPaths }))
-  if (task) selectTask(task.id)
+// A member's answer to the user as a task's opening values, named after the question; the user
+// picks who carries it out in the form.
+function taskFromReply(discussion: Discussion, member: DiscussionMember | undefined, question: DiscussionPost | undefined, reply: DiscussionPost): void {
+  setNewTaskOpen(true, replyTaskDraft(discussion, member, question, reply))
 }
 
 const LEAVE_BLOCKER: Record<'too-few' | 'chair' | 'busy' | 'format', string> = localized(() => ({
@@ -145,8 +145,15 @@ function MemberFace({ member, letter }: { member: DiscussionMember | undefined; 
   )
 }
 
-// chair: what to call the chair here, author in a review; null for anyone else.
-function PostHead({ post, member, chair, left }: { post: DiscussionPost; member: DiscussionMember | undefined; chair: string | null; left: boolean }) {
+// chair: what to call the chair here, author in a review; null for anyone else. A free chat's posts
+// are all answers, so only one to the user's @ says what it is.
+function PostHead({ post, member, chair, left, free = false }: { post: DiscussionPost; member: DiscussionMember | undefined; chair: string | null; left: boolean; free?: boolean }) {
+  const reported = post.modelSettings
+  const model = reported?.model ?? member?.model
+  const modelLabel = model && member ? agentDescriptor(member.agent).modelIdLabel?.(model) ?? model : model
+  // A turn that names its model names its effort too: none there is none, as on a model without levels.
+  const effort = reported?.model ? reported.effort : reported?.effort ?? member?.effort
+  const effortText = effort && effortLabel(effort)
   return (
     <div className="discussion-msg-head">
       <span className="discussion-msg-name">{member ? member.name : t('DiscussionView.removedMember')}</span>
@@ -154,8 +161,9 @@ function PostHead({ post, member, chair, left }: { post: DiscussionPost; member:
       {chair && <span className="discussion-tag" data-chair="">{chair}</span>}
       {post.stage === 'split' || post.stage === 'research' ? <span className="discussion-tag">{RESEARCH_STAGE[post.stage]}</span>
         : post.stage && post.stage !== 'final' ? <span className="discussion-tag">{STAGE_LABEL[post.stage](post.version ?? 1)}</span>
-        : KIND_LABEL[post.kind] && post.kind !== 'summary' && <span className="discussion-tag">{KIND_LABEL[post.kind]}</span>}
-      {member?.model && <span>{member.model}</span>}
+        : KIND_LABEL[post.kind] && post.kind !== 'summary' && !(free && post.kind === 'rebuttal') && <span className="discussion-tag">{KIND_LABEL[post.kind]}</span>}
+      {modelLabel && <span>{modelLabel}</span>}
+      {effortText && <span title={t('ConversationChat.reasoningEffort', { value1: effortText })}>{effortText}</span>}
       <span className="discussion-msg-time">{messageTime(post.createdAt)}</span>
     </div>
   )
@@ -239,12 +247,16 @@ const Post = memo(function Post({ post, discussion, memberNames, topicText, topi
   const current = discussion.members.find((each) => each.id === post.memberId)
   const member = current ?? discussion.formerMembers.find((each) => each.id === post.memberId)
   const summary = post.kind === 'summary' && post.state === 'done'
+  const free = discussion.format === 'free'
   if (summary && post.stage === 'final' && discussion.format === 'review') return <FinalDraft post={post} discussion={discussion} member={member} topicText={topicText} />
+  // A free chat member that had nothing to add takes one faint line.
+  if (free && post.skipped) return <p className="discussion-system">{t('DiscussionView.skipped', { name: member?.name ?? t('DiscussionView.removedMember') })}</p>
+  const chaired = member !== undefined && member.id === discussion.chairId && !free
   return (
     <article className="discussion-msg" data-kind={post.kind} data-state={post.state}>
       <MemberFace member={member} letter={post.memberId ? memberLetter(discussion, post.memberId) : null} />
       <div className="discussion-msg-body">
-        <PostHead post={post} member={member} chair={member !== undefined && member.id === discussion.chairId ? (discussion.format === 'review' ? t('DiscussionView.author') : t('DiscussionView.chair')) : null} left={member !== undefined && current === undefined} />
+        <PostHead post={post} member={member} chair={chaired ? (discussion.format === 'review' ? t('DiscussionView.author') : t('DiscussionView.chair')) : null} left={member !== undefined && current === undefined} free={free} />
         {summary ? (
           <div className="discussion-bubble discussion-summary">
             <div className="discussion-summary-head">{discussion.format === 'research' ? t('DiscussionView.researchReportTitle') : t('DiscussionView.discussionSummary')}</div>
@@ -252,7 +264,7 @@ const Post = memo(function Post({ post, discussion, memberNames, topicText, topi
             <div className="discussion-summary-foot">
               {discussion.format === 'research'
                 ? <button type="button" className="link-button" onClick={() => openDiscussionDraftWith(discussion, t('DiscussionView.discussThisReportTopic', { text: post.text }), 'roundtable')}>{t('DiscussionView.discussThisReport')}</button>
-                : <span>{tr('DiscussionView.membersRounds', { value1: discussion.members.length, value2: topicRounds })}</span>}
+                : free ? <span /> : <span>{tr('DiscussionView.membersRounds', { value1: discussion.members.length, value2: topicRounds })}</span>}
               <span className="discussion-summary-actions">
                 <DraftFromThis discussion={discussion} text={post.text} />
                 <button type="button" className="link-button" onClick={() => void taskFromSummary(discussion, topicText, post)}>{t('DiscussionView.createTaskFromConclusions')}</button>
@@ -492,6 +504,17 @@ const Rounds = memo(function Rounds({ discussion, posts }: { discussion: Discuss
   )
 })
 
+// A free chat's posts as they came, with no rounds to group them by.
+const FreeChat = memo(function FreeChat({ discussion, posts }: { discussion: Discussion; posts: readonly DiscussionPost[] }) {
+  useLocale((state) => state.locale)
+  const memberNames = useMemo(() => discussion.members.map((member) => member.name), [discussion.members])
+  return (
+    <>
+      {posts.map((post) => <Post key={post.id} post={post} discussion={discussion} memberNames={memberNames} topicText={discussion.topic} topicRounds={0} question={post.kind === 'reply' ? askedOf(posts, post) : undefined} />)}
+    </>
+  )
+})
+
 export function DiscussionView({ id }: { id: string }) {
   return <DiscussionViewBody key={id} id={id} />
 }
@@ -532,6 +555,7 @@ function DiscussionViewBody({ id }: { id: string }) {
   if (!discussion) return null
   const review = discussion.format === 'review'
   const research = discussion.format === 'research'
+  const free = discussion.format === 'free'
   const chairId = discussion.chairId
 
   const act = async (action: DiscussionAction) => {
@@ -549,14 +573,14 @@ function DiscussionViewBody({ id }: { id: string }) {
             ? <TitleEditor title={discussion.title} label={t('DiscussionView.groupChatTitle')} onSave={(title) => void renameDiscussion(id, title)} onDone={() => setRenaming(false)} />
             : <button type="button" className="terminal-view-title conversation-title" title={t('ConversationView.clickToRename', { value1: discussion.title })} onClick={() => setRenaming(true)}>{discussion.title}</button>}
           <span className="muted">（{discussion.members.length}）</span>
-          {steps && <span className="discussion-format">{research ? t('discussionFormats.research') : t('discussionFormats.review')}</span>}
+          {(steps || free) && <span className="discussion-format">{free ? t('discussionFormats.free') : research ? t('discussionFormats.research') : t('discussionFormats.review')}</span>}
           <span className="muted">{discussionProgress(discussion)}</span>
           {!projectsEditable && discussion.projectPaths.length > 0 && <span className="muted" title={discussion.projectPaths.join('\n')}>{projectNames(discussion.projectPaths)}</span>}
           {discussion.anonymous && <span className="muted">{t('DiscussionView.anonymousPeerReview')}</span>}
           {archived && <span className="archived-tag">{t('ConversationList.archived')}</span>}
         </div>
         <div className="toolbar">
-          {ACTIONS.filter(({ action }) => !archived && checkDiscussionAction(discussion, action) === null).map((each) => ({ ...each, ...(review ? REVIEW_ACTIONS[each.action] : research ? RESEARCH_ACTIONS[each.action] : {}) })).map(({ action, label, hint }) => (
+          {ACTIONS.filter(({ action }) => !archived && checkDiscussionAction(discussion, action) === null).map((each) => ({ ...each, ...(review ? REVIEW_ACTIONS[each.action] : research ? RESEARCH_ACTIONS[each.action] : free ? FREE_ACTIONS[each.action] : {}) })).map(({ action, label, hint }) => (
             <button key={action} type="button" className="button discussion-action" data-tooltip={hint} disabled={busy} onClick={() => void act(action)}>
               {action === 'resume' && <PlayIcon />}
               {action === 'stop' && <StopIcon />}
@@ -583,7 +607,7 @@ function DiscussionViewBody({ id }: { id: string }) {
                 <MemberChip
                   key={member.id}
                   member={member}
-                  chair={member.id === chairId}
+                  chair={member.id === chairId && !free}
                   seat={review ? (member.id === chairId ? t('DiscussionView.author') : t('DiscussionView.reviewer')) : research ? (member.id === chairId ? t('DiscussionView.chair') : t('DiscussionView.researcher')) : null}
                   onMention={archived ? null : () => composer.current?.mention(member)}
                   leaveBlocker={blocked === null || blocked === 'full' ? null : LEAVE_BLOCKER[blocked]}
@@ -621,7 +645,7 @@ function DiscussionViewBody({ id }: { id: string }) {
               images={discussion.openingAttachments?.images}
               files={discussion.openingAttachments?.files}
             />
-            {posts ? review ? <ReviewRounds discussion={discussion} posts={posts} /> : research ? <ResearchRounds discussion={discussion} posts={posts} /> : <Rounds discussion={discussion} posts={posts} /> : <p className="muted">{tr('DiscussionView.loadingPosts', { value1: <Spinner /> })}</p>}
+            {posts ? free ? <FreeChat discussion={discussion} posts={posts} /> : review ? <ReviewRounds discussion={discussion} posts={posts} /> : research ? <ResearchRounds discussion={discussion} posts={posts} /> : <Rounds discussion={discussion} posts={posts} /> : <p className="muted">{tr('DiscussionView.loadingPosts', { value1: <Spinner /> })}</p>}
           </div>
           <div className="chat-dock">
             {!archived && <DiscussionRequests discussion={discussion} />}

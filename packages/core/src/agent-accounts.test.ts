@@ -2,19 +2,28 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { accountUsage, connectRpc, coreUrl, PROTOCOL_VERSION, usageReadable, type AgentAccounts, type AgentUsage, type Terminal } from '@antumi/protocol'
+import { AGENT_KINDS, accountUsage, connectRpc, coreUrl, PROTOCOL_VERSION, usageReadable, type AgentAccounts, type AgentUsage, type Terminal } from '@antumi/protocol'
 import { AgentAccountStore, type AccountDeps } from './agent-accounts'
 import { agentCliAccess } from './agent-cli-access'
 import * as adapters from './agents'
+import * as antigravityBackend from './agents/antigravity/antigravity-backend'
+import { refreshHash, writePrivateJson } from './agents/antigravity/antigravity-credentials'
 import type { CredentialRecord } from './credential-store'
-import type { Session } from './agents/workbuddy/workbuddy-signin'
+import type { BrowserSignInFlow, Session } from './agents/browser-sign-in'
+import type { CheckinClaim, CheckinReading, CreditsAuth } from './agents/agent-adapter'
 import { readableUsage, UsageService } from './usage-service'
 import { startRpcServer, type RpcHandlers, type RpcServer } from './rpc-server'
-import type { UsageReading } from './usage-source'
+import { UsageFetchError, type UsageReading } from './usage-source'
 import { writeTestNodeCommand } from './test-node-command'
 
 const originalAdapterOf = adapters.adapterOf
 const NOW = 1_790_000_000_000
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => { resolve = done })
+  return { promise, resolve }
+}
 
 const usage = (account: string, usedPercent: number): AgentUsage => ({
   agent: 'claude', account, status: 'ok', plan: null, error: null, updatedAt: NOW, resetCredits: null,
@@ -101,6 +110,48 @@ describe('AgentAccountStore', () => {
     expect(await accounts.launch('cursor')).toBeNull()
   })
 
+  it('starts Cursor’s own sign-in through the verified CLI and refreshes after it exits', async () => {
+    writeTestNodeCommand(bin, 'cursor-agent', "console.log('grok 2.0.7')")
+    const cursor = writeTestNodeCommand(bin, 'agent', "console.log(process.argv[2] === '--version' ? '2026.12.02-5c6ebdc' : process.argv[2] === 'acp' ? 'Usage: agent acp' : 'Cursor Agent CLI')")
+    const accounts = store()
+    await expect(accounts.login('cursor', 'other')).rejects.toMatchObject({ reason: 'account-unsupported' })
+    const terminal = await accounts.login('cursor', 'default')
+    expect(signIns).toEqual([expect.objectContaining({ command: cursor, args: ['login'] })])
+    expect(accounts.loginTerminal('cursor', 'default')).toBe(terminal.id)
+    await expect(accounts.login('cursor', 'default')).rejects.toMatchObject({ reason: 'account-login-running' })
+    exits[0]!()
+    await vi.waitFor(() => {
+      expect(touched).toEqual([['cursor', 'default', false]])
+      expect(accounts.loginTerminal('cursor', 'default')).toBeNull()
+    })
+  })
+
+  it('keeps the native Antigravity email when the default account has no saved record', async () => {
+    vi.spyOn(antigravityBackend, 'activeAntigravityBackend').mockResolvedValue('agy-cli')
+    const accounts = store()
+    await accounts.load()
+    const defaultAccount = (source: AgentAccountStore) =>
+      source.list().accounts.find((account) => account.agent === 'antigravity' && account.id === 'default')
+    expect(defaultAccount(accounts)).toMatchObject({ signedIn: false, email: null })
+    await writePrivateJson(antigravityBackend.agyCliTokenFile(), { token: { refresh_token: 'refresh' } })
+    const email = 'agy@example.com'
+    await writePrivateJson(antigravityBackend.antigravityMetaFile(), {
+      version: 1, verified: { sub: 'google-id', email, refreshHash: refreshHash('refresh') }, updatedAt: NOW
+    })
+
+    await accounts.refreshIdentity('antigravity', 'default')
+    expect(defaultAccount(accounts)).toMatchObject({ signedIn: true, email })
+    expect(changes.at(-1)?.accounts).toContainEqual(expect.objectContaining({ agent: 'antigravity', id: 'default', email }))
+    expect(JSON.parse(readFileSync(path.join(root, 'agent-accounts.json'), 'utf8'))).toMatchObject({
+      accounts: expect.arrayContaining([expect.objectContaining({ agent: 'antigravity', id: 'default', email })])
+    })
+
+    const reloaded = store()
+    await reloaded.load()
+    await reloaded.startInitialCheck()
+    expect(defaultAccount(reloaded)).toMatchObject({ signedIn: true, email })
+  })
+
   it('moves off a WorkBuddy account that is out of credits to the other site\'s account, with no balance reading to go by', async () => {
     vi.stubEnv('CODEBUDDY_CONFIG_DIR', path.join(root, 'own-codebuddy'))
     const kept = new Map<string, CredentialRecord>()
@@ -174,7 +225,7 @@ describe('AgentAccountStore', () => {
   describe('WorkBuddy browser sign-in', () => {
     const SITE_HEADERS = { 'X-Product': 'SaaS', 'X-IDE-Type': 'WorkBuddy', 'X-IDE-Version': '5.9.3' }
     const session = (n: number, over: Partial<Session> = {}): Session => ({ access: `acc-${n}`, refresh: `ref-${n}`, expires: Date.now() + 28 * 86_400_000, refreshExpiresAt: Date.now() + 30 * 86_400_000, domain: 'www.workbuddy.cn', uid: 'u-9', enterpriseId: '', name: '小明', ...over })
-    const make = async (flow: Partial<NonNullable<AccountDeps['browserSignIn']>> = {}) => {
+    const make = async (flow: Partial<BrowserSignInFlow> = {}) => {
       vi.stubEnv('CODEBUDDY_CONFIG_DIR', path.join(root, 'own-codebuddy'))
       const kept = new Map<string, CredentialRecord>()
       const credentials = {
@@ -183,7 +234,7 @@ describe('AgentAccountStore', () => {
         delete: async (provider: string, instance: string) => { kept.delete(`${provider}/${instance}`) }
       }
       const browserSignIn = { begin: vi.fn(async () => ({ url: 'https://www.workbuddy.cn/login?state=s1', state: 's1' })), complete: vi.fn(async () => session(1)), renew: vi.fn(async (_edition: string, current: Session) => session(Number(current.access.slice(4)) + 1)), headers: () => SITE_HEADERS, ...flow }
-      const accounts = store({ credentials, browserSignIn })
+      const accounts = store({ credentials, browserSignIn: { workbuddy: browserSignIn } })
       await accounts.load()
       const cn = (await accounts.add('workbuddy', '国内', { apiKey: 'wb-key', edition: 'china' })).account.id
       return { accounts, kept, browserSignIn, cn }
@@ -301,7 +352,7 @@ describe('AgentAccountStore', () => {
         set: async (provider: string, instance: string, record: CredentialRecord) => { kept.set(`${provider}/${instance}`, record) },
         delete: async (provider: string, instance: string) => { kept.delete(`${provider}/${instance}`) }
       }
-      const again = store({ credentials, browserSignIn: { begin: async () => ({ url: '', state: '' }), complete: async () => session(1), renew: async () => session(2), headers: () => SITE_HEADERS } })
+      const again = store({ credentials, browserSignIn: { workbuddy: { begin: async () => ({ url: '', state: '' }), complete: async () => session(1), renew: async () => session(2), headers: () => SITE_HEADERS } } })
       await again.load()
       expect(again.list().accounts.find((account) => account.id === id)).toMatchObject({ signedIn: false })
     })
@@ -418,7 +469,7 @@ describe('AgentAccountStore', () => {
         set: async (provider: string, instance: string, record: CredentialRecord) => { kept.set(`${provider}/${instance}`, record) },
         delete: async (provider: string, instance: string) => { kept.delete(`${provider}/${instance}`) }
       }
-      const again = store({ credentials, browserSignIn: { begin: async () => ({ url: '', state: '' }), complete: async () => session(1), renew: async () => session(2), headers: () => SITE_HEADERS } })
+      const again = store({ credentials, browserSignIn: { workbuddy: { begin: async () => ({ url: '', state: '' }), complete: async () => session(1), renew: async () => session(2), headers: () => SITE_HEADERS } } })
       await again.load()
       expect(again.list().accounts.find((account) => account.id === id)).toMatchObject({ signedIn: true, creditsFrom: 'browser' })
     })
@@ -453,6 +504,85 @@ describe('AgentAccountStore', () => {
     })
   })
 
+  // CodeBuddy signs in in the browser as its CLI does, with no credits: the same store, its own flow.
+  describe('CodeBuddy browser sign-in', () => {
+    const session = (n: number, over: Partial<Session> = {}): Session => ({ access: `acc-${n}`, refresh: `ref-${n}`, expires: Date.now() + 30_000, refreshExpiresAt: Date.now() + 30 * 86_400_000, domain: 'www.codebuddy.ai', uid: 'cb-7', enterpriseId: '', name: '小红', ...over })
+    const make = async () => {
+      vi.stubEnv('CODEBUDDY_CONFIG_DIR', path.join(root, 'own-codebuddy'))
+      const kept = new Map<string, CredentialRecord>()
+      const credentials = {
+        get: (provider: string, instance: string) => kept.get(`${provider}/${instance}`) ?? null,
+        set: async (provider: string, instance: string, record: CredentialRecord) => { kept.set(`${provider}/${instance}`, record) },
+        delete: async (provider: string, instance: string) => { kept.delete(`${provider}/${instance}`) }
+      }
+      const flow = {
+        begin: vi.fn(async () => ({ url: 'https://www.codebuddy.ai/login?state=s1', state: 's1' })),
+        complete: vi.fn(async () => session(1)),
+        renew: vi.fn(async (_edition: string, current: Session) => session(Number(current.access.slice(4)) + 1, { expires: Date.now() + 28 * 86_400_000 })),
+        headers: () => ({})
+      }
+      const accounts = store({ credentials, browserSignIn: { codebuddy: flow } })
+      await accounts.load()
+      return { accounts, flow }
+    }
+    const done = async (accounts: AgentAccountStore, id: string) => { for (let i = 0; i < 50 && accounts.browserSignInState('codebuddy', id).state === 'waiting'; i++) await new Promise((resolve) => setTimeout(resolve, 2)) }
+
+    it('adds an account by signing in in the browser, and runs the CLI on that login', async () => {
+      const { accounts, flow } = await make()
+      const id = (await accounts.add('codebuddy', '国际', undefined, undefined, 'international')).account.id
+      expect(accounts.list().accounts.find((account) => account.id === id)).toMatchObject({ edition: 'international', signedIn: false })
+      await expect(accounts.launch('codebuddy', id)).rejects.toThrow(/在浏览器里登录/)
+      expect(await accounts.beginBrowserSignIn('codebuddy', id)).toEqual({ url: 'https://www.codebuddy.ai/login?state=s1' })
+      expect(flow.begin).toHaveBeenCalledWith('international')
+      await done(accounts, id)
+      const listed = accounts.list().accounts.find((account) => account.id === id)!
+      expect(listed).toMatchObject({ signedIn: true, creditsFrom: 'browser' })
+      // No credits, no check-in: that is WorkBuddy's.
+      expect(listed.credits).toBeUndefined()
+      expect(listed.checkin).toBeUndefined()
+      expect(accounts.creditsAuth('codebuddy', id)).toBeNull()
+      expect(await accounts.activeSignedIn('codebuddy')).not.toBe(true)
+      await accounts.activate('codebuddy', id)
+      expect(await accounts.activeSignedIn('codebuddy')).toBe(true)
+      // Its own account stays the terminal login.
+      expect(accounts.list().accounts.some((account) => account.agent === 'codebuddy' && account.id === 'default')).toBe(true)
+      const env = (await accounts.launch('codebuddy', id))?.env ?? {}
+      // Due (the token was minted to live 30 s): renewed before the start, and run on the new token.
+      expect(flow.renew).toHaveBeenCalledTimes(1)
+      expect(env).toMatchObject({ CODEBUDDY_AUTH_TOKEN: 'acc-2', CODEBUDDY_API_KEY: '', CODEBUDDY_INTERNET_ENVIRONMENT: '', CODEBUDDY_CUSTOM_HEADERS: 'X-User-Id: cb-7' })
+      expect(env.CODEBUDDY_CONFIG_DIR).toContain(id)
+      expect(JSON.stringify(env)).not.toContain('ref-')
+    })
+
+    it('signs in on the China site, takes iOA by key only, and still takes keys', async () => {
+      const { accounts, flow } = await make()
+      const cn = (await accounts.add('codebuddy', null, undefined, undefined, 'china')).account.id
+      await accounts.beginBrowserSignIn('codebuddy', cn)
+      expect(flow.begin).toHaveBeenCalledWith('china')
+      await done(accounts, cn)
+      expect((await accounts.launch('codebuddy', cn))?.env).toMatchObject({ CODEBUDDY_INTERNET_ENVIRONMENT: 'internal' })
+      await expect(accounts.add('codebuddy', null, undefined, undefined, 'ioa')).rejects.toMatchObject({ reason: 'account-browser-unsupported' })
+      const ioa = (await accounts.add('codebuddy', null, { apiKey: 'ioa-key', edition: 'ioa' })).account.id
+      await expect(accounts.beginBrowserSignIn('codebuddy', ioa)).rejects.toMatchObject({ reason: 'account-credits-unsupported' })
+      expect((await accounts.launch('codebuddy', ioa))?.env).toMatchObject({ CODEBUDDY_API_KEY: 'ioa-key', CODEBUDDY_INTERNET_ENVIRONMENT: 'ioa' })
+      await expect(accounts.beginBrowserSignIn('codebuddy', 'default')).rejects.toMatchObject({ reason: 'account-credits-unsupported' })
+    })
+
+    it('renews its sign-ins in the background with every agent’s, and signs one out the service says is gone', async () => {
+      const { accounts, flow } = await make()
+      const id = (await accounts.add('codebuddy', null, undefined, undefined, 'international')).account.id
+      await accounts.beginBrowserSignIn('codebuddy', id)
+      await done(accounts, id)
+      await accounts.renewSignIns()
+      expect(flow.renew).toHaveBeenCalledTimes(1)
+      await accounts.renewSignIns()
+      expect(flow.renew).toHaveBeenCalledTimes(1)
+      flow.renew.mockImplementationOnce(async () => { throw Object.assign(new Error('CodeBuddy：invalid_grant（401）'), { refused: true }) })
+      await accounts.renewSignIns(Date.now() + 29 * 86_400_000)
+      expect(accounts.list().accounts.find((account) => account.id === id)).toMatchObject({ signedIn: false, loginNote: 'ended' })
+    })
+  })
+
   it('keeps a token the user gave a WorkBuddy account apart from its key, hands it only to what reads credits, and drops it with the account', async () => {
     vi.stubEnv('CODEBUDDY_CONFIG_DIR', path.join(root, 'own-codebuddy'))
     const kept = new Map<string, CredentialRecord>()
@@ -474,6 +604,13 @@ describe('AgentAccountStore', () => {
     await accounts.setCredits('workbuddy', cn, { token: 'tok-cn', userId: 'user-7' })
     expect(accounts.creditsAuth('workbuddy', cn)).toEqual({ origin: 'https://copilot.tencent.com', token: 'tok-cn', userId: 'user-7' })
     expect(accounts.list().accounts.find((account) => account.id === cn)).toMatchObject({ credits: true })
+    const firstStamp = accounts.list().accounts.find((account) => account.id === cn)?.creditsUpdatedAt
+    expect(firstStamp).toBeTypeOf('number')
+    // Another user's token in the same slot is another identity, even within the same millisecond, so a page reading the old one
+    // can tell it must ask again.
+    await accounts.setCredits('workbuddy', cn, { token: 'tok-other', userId: 'user-9' })
+    expect(accounts.list().accounts.find((account) => account.id === cn)?.creditsUpdatedAt).not.toBe(firstStamp)
+    await accounts.setCredits('workbuddy', cn, { token: 'tok-cn', userId: 'user-7' })
     // Neither the token nor the id is in the accounts file, nor does it reach the agent's launch.
     const listed = readFileSync(path.join(root, 'agent-accounts.json'), 'utf8')
     expect(listed).not.toContain('tok-cn')
@@ -493,6 +630,7 @@ describe('AgentAccountStore', () => {
     // Taken away, it reads nothing and nothing of it stays.
     await accounts.clearCredits('workbuddy', cn)
     expect(accounts.creditsAuth('workbuddy', cn)).toBeNull()
+    expect(accounts.list().accounts.find((account) => account.id === cn)?.creditsUpdatedAt).toBeUndefined()
     expect([...kept.values()].some((record) => record.payload.token === 'tok-cn')).toBe(false)
     // Removing the account takes its token with it.
     await accounts.remove('workbuddy', intl)
@@ -586,6 +724,7 @@ describe('AgentAccountStore', () => {
   it('keeps polling Cursor’s own usage alongside managed accounts and after one is removed', async () => {
     const accounts = store()
     await accounts.load()
+    await accounts.startInitialCheck()
     await accounts.add('claude', 'Work')
     claudeSignedIn('work')
     let now = NOW
@@ -763,6 +902,7 @@ describe('AgentAccountStore', () => {
   it('moves an agent off a spent account to the one with the most room, and only once', async () => {
     const accounts = store()
     await accounts.load()
+    await accounts.startInitialCheck()
     await accounts.add('claude', null)
     await accounts.add('claude', null)
     // Signed in, as a finished sign-in would find them.
@@ -784,6 +924,7 @@ describe('AgentAccountStore', () => {
     vi.stubEnv('TRAE_HOME', traeOwn)
     const accounts = store()
     await accounts.load()
+    await accounts.startInitialCheck()
     await accounts.add('trae', null)
     await accounts.add('trae', null)
     const folder = (id: string) => path.join(root, 'agent-accounts', 'trae', id)
@@ -846,6 +987,39 @@ describe('AgentAccountStore', () => {
     // An agent with one site takes none, and records none.
     const claude = (await accounts.add('claude', null)).account
     expect(claude.site ?? null).toBeNull()
+    await settled(accounts)
+  })
+
+  it('shows the site the user’s own TRAE sign-in is at, but signs it in, reads its usage and saves it as before', async () => {
+    const traeOwn = path.join(root, 'own-trae')
+    const signIn = (region?: string) => {
+      mkdirSync(path.join(traeOwn, 'cli'), { recursive: true })
+      writeFileSync(path.join(traeOwn, 'cli', 'auth.json'), JSON.stringify({ trae: { refresh_token: 'r', user_name: 'me', ...(region ? { region } : {}) } }))
+    }
+    vi.stubEnv('TRAE_HOME', traeOwn)
+    signIn('SG')
+    const accounts = store()
+    await accounts.load()
+    await accounts.startInitialCheck()
+    const own = () => accounts.list().accounts.find((account) => account.agent === 'trae' && account.id === 'default')!
+    expect(own()).toMatchObject({ signedIn: true, site: 'intl' })
+    // Signed in again at the other site: the list says so.
+    signIn('CN')
+    await accounts.refresh('trae')
+    expect(own().site).toBe('cn')
+    expect(changes.at(-1)!.accounts.find((account) => account.agent === 'trae' && account.id === 'default')?.site).toBe('cn')
+    // Never what it signs in or reads usage with, nor kept: those stay as its CLI would be without Antumi.
+    expect(accounts.homes().find((entry) => entry.agent === 'trae' && entry.id === 'default')?.site).toBeNull()
+    await accounts.rename('trae', 'default', 'mine')
+    expect(JSON.parse(readFileSync(path.join(root, 'agent-accounts.json'), 'utf8')).accounts.find((account: { agent: string }) => account.agent === 'trae').site).toBeUndefined()
+    await accounts.login('trae', 'default')
+    expect(signIns.at(-1)!.env.TRAECLI_LOGIN_URL).toBeUndefined()
+    // A sign-in that names no region, or none at all, shows no site.
+    signIn()
+    await accounts.refresh('trae')
+    expect(own().site).toBeUndefined()
+    exits.splice(0).forEach((exit) => exit())
+    await vi.waitFor(() => expect(touched).toHaveLength(1))
     await settled(accounts)
   })
 
@@ -1018,6 +1192,7 @@ describe('AgentAccountStore', () => {
     vi.stubEnv('TRAE_HOME', traeOwn)
     const accounts = store()
     await accounts.load()
+    await accounts.startInitialCheck()
     for (let i = 0; i < 3; i++) await accounts.add('trae', null)
     const ids = ['work', 'spare', 'extra']
     for (const id of ids) {
@@ -1048,6 +1223,7 @@ describe('AgentAccountStore', () => {
       vi.stubEnv('TRAE_HOME', traeOwn)
       const accounts = store(deps)
       await accounts.load()
+      await accounts.startInitialCheck()
       const added = (await accounts.add('trae', null)).account
       const folder = path.join(root, 'agent-accounts', 'trae', added.id)
       const auth = (user_name: string | null, user_id: string | null, signed = true) => {
@@ -1352,5 +1528,840 @@ describe('AgentAccountStore', () => {
     expect(accounts.activeOf('claude')).toBe('default')
     expect(touched.at(-1)).toEqual(['claude', 'work', true])
     await expect(accounts.remove('claude', 'default')).rejects.toMatchObject({ reason: 'account-default' })
+  })
+
+  it('reads today’s WorkBuddy check-in for the account, caches it for the day, and claims it once', async () => {
+    vi.stubEnv('CODEBUDDY_CONFIG_DIR', path.join(root, 'own-codebuddy'))
+    vi.useFakeTimers()
+    vi.setSystemTime(Date.parse('2026-12-08T16:30:00Z'))
+    const kept = new Map<string, CredentialRecord>()
+    const credentials = {
+      get: (provider: string, instance: string) => kept.get(`${provider}/${instance}`) ?? null,
+      set: async (provider: string, instance: string, record: CredentialRecord) => { kept.set(`${provider}/${instance}`, record) },
+      delete: async (provider: string, instance: string) => { kept.delete(`${provider}/${instance}`) }
+    }
+    const adapter = adapters.adapterOf('workbuddy')
+    let claimed = false
+    const status = vi.fn(async () => ({ active: true, checkedIn: claimed, streakDays: claimed ? 4 : 3 }))
+    const claimToday = vi.fn(async () => {
+      claimed = true
+      return { claimed: true as const, credit: 100, streakDays: 4 }
+    })
+    vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'workbuddy'
+      ? {
+          ...adapter,
+          accounts: {
+            ...adapter.accounts!,
+            checkin: {
+              timezone: 'Asia/Shanghai',
+              status,
+              claim: claimToday
+            }
+          }
+        }
+      : originalAdapterOf(agent))
+    const accounts = new AgentAccountStore(path.join(root, 'agent-accounts.json'), path.join(root, 'agent-accounts'), {
+      signIn: async () => ({ id: 'sign-in' } as unknown as Terminal), waitForExit: async () => 0, accountChanged: () => {},
+      changed: () => {}, newId: () => ids.shift() ?? 'extra', signOut: async () => {}, credentials
+    })
+    await accounts.load()
+    const cn = (await accounts.add('workbuddy', '国内', { apiKey: 'wb-cn-key', edition: 'china' })).account.id
+    const intl = (await accounts.add('workbuddy', 'Intl', { apiKey: 'wb-intl-key', edition: 'international' })).account.id
+    // No token: nothing to read, and the international site has no check-in at all.
+    expect(await accounts.checkinStatus('workbuddy', cn)).toMatchObject({ state: 'missing', day: null, timezone: 'Asia/Shanghai' })
+    expect(await accounts.checkinStatus('workbuddy', intl)).toMatchObject({ state: 'unsupported', day: null, timezone: 'Asia/Shanghai' })
+    await accounts.setCredits('workbuddy', cn, { token: 'tok-cn', userId: 'user-7' })
+    const today = await accounts.checkinStatus('workbuddy', cn)
+    expect(today).toMatchObject({ state: 'available', day: '2026-12-09', timezone: 'Asia/Shanghai', streakDays: 3 })
+    // The same day and token answers from the reading already held; a new token asks again.
+    expect(await accounts.checkinStatus('workbuddy', cn)).toBe(today)
+    expect(status).toHaveBeenCalledTimes(1)
+    await accounts.setCredits('workbuddy', cn, { token: 'tok-cn-2', userId: 'user-7' })
+    expect(await accounts.checkinStatus('workbuddy', cn)).toMatchObject({ state: 'available' })
+    expect(status).toHaveBeenCalledTimes(2)
+    claimToday.mockRejectedValueOnce(new UsageFetchError('request-failed', 'private-token', { serviceCode: 5000 }))
+    const failed = await accounts.claimCheckin('workbuddy', cn)
+    expect(failed).toMatchObject({ outcome: 'failed', status: { error: 'request-failed', serviceCode: 5000 } })
+    expect(JSON.stringify(failed)).not.toContain('private-token')
+    expect(status).toHaveBeenCalledTimes(2)
+    const claim = await accounts.claimCheckin('workbuddy', cn)
+    expect(claim).toMatchObject({ outcome: 'claimed', credit: 100, status: { state: 'checked-in', day: '2026-12-09', streakDays: 4 } })
+    expect(await accounts.checkinStatus('workbuddy', cn)).toMatchObject({ state: 'checked-in' })
+
+    // An old response must not refill the cache after the account's credentials change.
+    await accounts.setCredits('workbuddy', cn, { token: 'tok-cn-2', userId: 'user-8' })
+    let release = () => {}
+    const started = new Promise<void>((resolve) => {
+      status.mockImplementationOnce(async () => {
+        await new Promise<void>((finish) => { release = finish; resolve() })
+        return { active: true, checkedIn: true, streakDays: 99 }
+      })
+    })
+    const oldRead = accounts.checkinStatus('workbuddy', cn)
+    await started
+    await accounts.setCredits('workbuddy', cn, { token: 'tok-cn-2', userId: 'user-9' })
+    release()
+    await oldRead
+    status.mockResolvedValueOnce({ active: true, checkedIn: false, streakDays: 1 })
+    expect(await accounts.checkinStatus('workbuddy', cn)).toMatchObject({ state: 'available', streakDays: 1 })
+    const replacedAt = accounts.list().accounts.find((account) => account.id === cn)?.creditsUpdatedAt
+    await accounts.clearCredits('workbuddy', cn)
+    const restored = await accounts.setCredits('workbuddy', cn, { token: 'tok-cn-3', userId: 'user-10' })
+    expect(restored.creditsUpdatedAt).not.toBe(replacedAt)
+    await settled(accounts)
+    vi.useRealTimers()
+  })
+
+  it('reads and claims a TRAE account’s check-in with its own sign-in, only at the China site, and keeps the switch off until turned on', async () => {
+    const traeOwn = path.join(root, 'own-trae')
+    vi.stubEnv('TRAE_HOME', traeOwn)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.parse('2026-12-08T16:30:00Z'))
+    const signIn = (home: string, trae: Record<string, unknown>) => {
+      mkdirSync(path.join(home, 'cli'), { recursive: true })
+      writeFileSync(path.join(home, 'cli', 'auth.json'), JSON.stringify({ trae: { refresh_token: 'r', ...trae } }))
+    }
+    signIn(traeOwn, { access_token: 'jwt-own', region: 'CN', user_name: 'me', user_id: 'user-a' })
+    const adapter = adapters.adapterOf('trae')
+    let claimed = false
+    const read: string[] = []
+    const status = vi.fn(async (auth: { token: string }) => { read.push(auth.token); return { active: true, checkedIn: claimed, streakDays: null } })
+    const claimToday = vi.fn(async (): Promise<CheckinClaim> => { claimed = true; return { claimed: true, credit: 100, streakDays: null } })
+    vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'trae'
+      ? { ...adapter, accounts: { ...adapter.accounts!, checkin: { timezone: 'Asia/Shanghai', status, claim: claimToday } } }
+      : originalAdapterOf(agent))
+    const told: Array<[string, string]> = []
+    const accounts = store({ checkinChanged: (_agent, id, status) => told.push([id, status.state]) })
+    await accounts.load()
+    const abroad = (await accounts.add('trae', 'abroad', undefined, 'intl')).account.id
+    signIn(path.join(root, 'agent-accounts', 'trae', abroad), { access_token: 'jwt-sg', region: 'SG' })
+    exits.splice(0).forEach((exit) => exit())
+    await vi.waitFor(() => expect(touched).toHaveLength(1))
+    const own = accounts.list().accounts.find((account) => account.agent === 'trae' && account.id === 'default')!
+    // Off until the user turns it on; an account of the international site has no switch to show.
+    expect(own.checkin).toBe(false)
+    expect(own.credits).toBeUndefined()
+    expect(accounts.list().accounts.find((account) => account.id === abroad)?.checkin).toBeUndefined()
+    expect(accounts.claimsCheckin('trae', 'default')).toBe(false)
+    // Until the user turns TRAE's check-in on, nothing reads the sign-in for it or asks the service.
+    expect(accounts.list().checkinAgents).toEqual([])
+    await expect(accounts.checkinStatus('trae', 'default')).rejects.toMatchObject({ reason: 'account-checkin-disabled' })
+    await expect(accounts.claimCheckin('trae', 'default')).rejects.toMatchObject({ reason: 'account-checkin-disabled' })
+    await expect(accounts.setCheckin('trae', 'default', true)).rejects.toMatchObject({ reason: 'account-checkin-disabled' })
+    expect(await accounts.checkinAuth('trae', 'default')).toBeNull()
+    expect(read).toEqual([])
+    expect((await accounts.setCheckinEnabled('trae', true)).checkinAgents).toEqual(['trae'])
+
+    expect(await accounts.checkinStatus('trae', 'default')).toMatchObject({ state: 'available', day: '2026-12-09', timezone: 'Asia/Shanghai' })
+    expect(read).toEqual(['jwt-own'])
+    expect(told).toEqual([['default', 'available']])
+    // Read again from the sign-in each time: the token its CLI renewed is the one asked with.
+    signIn(traeOwn, { access_token: 'jwt-own-2', region: 'CN', user_name: 'me', user_id: 'user-a' })
+    await accounts.checkinStatus('trae', 'default')
+    expect(read).toEqual(['jwt-own', 'jwt-own-2'])
+    expect(await accounts.checkinStatus('trae', abroad)).toMatchObject({ state: 'unsupported' })
+    expect(await accounts.claimCheckin('trae', abroad)).toMatchObject({ outcome: 'failed', status: { state: 'unsupported' } })
+    expect(read).toEqual(['jwt-own', 'jwt-own-2'])
+
+    await expect(accounts.setCheckin('trae', abroad, true)).rejects.toMatchObject({ reason: 'account-checkin-unsupported' })
+    expect((await accounts.setCheckin('trae', 'default', true)).checkin).toBe(true)
+    expect(accounts.claimsCheckin('trae', 'default')).toBe(true)
+    expect(await accounts.checkinAuth('trae', 'default')).toMatchObject({ origin: 'https://api.trae.cn', token: 'jwt-own-2' })
+    expect(await accounts.checkinClaimAuth('trae', 'default')).toMatchObject({ token: 'jwt-own-2', userId: 'user-a' })
+
+    const claim = await accounts.claimCheckin('trae', 'default')
+    expect(claim).toMatchObject({ outcome: 'claimed', credit: 100, status: { state: 'checked-in', day: '2026-12-09' } })
+    expect(await accounts.checkinStatus('trae', 'default')).toMatchObject({ state: 'checked-in' })
+    expect(status).toHaveBeenCalledTimes(3)
+    // The next day, a claim this computer cannot make is kept as an open day it cannot claim.
+    vi.setSystemTime(Date.parse('2026-12-09T16:30:00Z'))
+    claimed = false
+    claimToday.mockResolvedValueOnce({ claimed: false, reason: 'device-missing' })
+    signIn(traeOwn, { access_token: 'jwt-own-3', region: 'CN', user_name: 'me', user_id: 'user-a' })
+    expect(await accounts.claimCheckin('trae', 'default')).toMatchObject({ outcome: 'device-missing', status: { state: 'available', blocked: 'device-missing' } })
+    // Signed out: nothing to read with.
+    signIn(traeOwn, { access_token: '', region: 'CN' })
+    expect(await accounts.checkinStatus('trae', 'default')).toMatchObject({ state: 'missing' })
+    // The user's own account has no saved site: signed in abroad, its sign-in says there is no check-in to turn on.
+    signIn(traeOwn, { access_token: 'jwt-own-sg', region: 'SG' })
+    expect(await accounts.checkinStatus('trae', 'default')).toMatchObject({ state: 'unsupported' })
+    await expect(accounts.setCheckin('trae', 'default', true)).rejects.toMatchObject({ reason: 'account-checkin-unsupported' })
+    // Kept across a restart, off by the user's say.
+    expect((await accounts.setCheckin('trae', 'default', false)).checkin).toBe(false)
+    const again = store()
+    await again.load()
+    expect(again.list().accounts.find((account) => account.agent === 'trae' && account.id === 'default')?.checkin).toBe(false)
+    expect(again.list().checkinAgents).toEqual(['trae'])
+    await settled(accounts)
+    vi.useRealTimers()
+  })
+
+  it.each([false, true])('drops a manual TRAE check-in if disabled during sign-in loading (re-enabled: %s)', async (reenabled) => {
+    const adapter = adapters.adapterOf('trae')
+    const started = deferred<void>()
+    const auth = deferred<CreditsAuth>()
+    const claim = vi.fn(async (): Promise<CheckinClaim> => ({ claimed: true, credit: 100, streakDays: null }))
+    vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'trae'
+      ? { ...adapter, accounts: {
+        ...adapter.accounts!,
+        checkinAuth: () => { started.resolve(); return auth.promise },
+        checkin: { timezone: 'Asia/Shanghai', status: async () => null, claim }
+      } }
+      : originalAdapterOf(agent))
+    const checkinChanged = vi.fn()
+    const accounts = store({ checkinChanged })
+    await accounts.setCheckinEnabled('trae', true)
+    const pending = accounts.claimCheckin('trae', 'default')
+    await started.promise
+    await accounts.setCheckinEnabled('trae', false)
+    if (reenabled) await accounts.setCheckinEnabled('trae', true)
+    auth.resolve({ origin: 'https://example.invalid', token: 'test-token', userId: 'user-a' })
+
+    await expect(pending).rejects.toMatchObject({ reason: 'account-checkin-disabled' })
+    expect(claim).not.toHaveBeenCalled()
+    expect(checkinChanged).not.toHaveBeenCalled()
+  })
+
+  it('keeps a completed TRAE check-in when older page and background readings come back unclaimed', async () => {
+    const adapter = adapters.adapterOf('trae')
+    const auth = { origin: 'https://example.invalid', token: 'test-token', userId: 'user-a' }
+    let signedIn = auth
+    const started = deferred<void>()
+    const reading = deferred<CheckinReading>()
+    const openDay = { active: true, checkedIn: false, streakDays: null }
+    vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'trae'
+      ? { ...adapter, accounts: {
+        ...adapter.accounts!,
+        checkinAuth: async () => signedIn,
+        checkin: { timezone: 'Asia/Shanghai', status: () => { started.resolve(); return reading.promise }, claim: async () => ({ claimed: true, credit: 100, streakDays: null }) }
+      } }
+      : originalAdapterOf(agent))
+    const checkinChanged = vi.fn()
+    const accounts = store({ checkinChanged })
+    await accounts.setCheckinEnabled('trae', true)
+    await accounts.setCheckin('trae', 'default', true)
+    const pending = accounts.checkinStatus('trae', 'default')
+    await started.promise
+    signedIn = { ...auth, token: 'renewed-token' }
+    accounts.recordCheckin('trae', 'default', signedIn, { claim: { claimed: true, credit: 100, streakDays: null } })
+    accounts.recordCheckin('trae', 'default', auth, { reading: openDay })
+    reading.resolve(openDay)
+
+    expect(await pending).toMatchObject({ state: 'checked-in' })
+    expect(await accounts.checkinStatus('trae', 'default')).toMatchObject({ state: 'checked-in' })
+    expect(checkinChanged).toHaveBeenCalledExactlyOnceWith('trae', 'default', expect.objectContaining({ state: 'checked-in' }))
+  })
+
+  it('keeps a TRAE account’s daily claim to the user it was turned on for, and drops every one with the check-in switch', async () => {
+    const traeOwn = path.join(root, 'own-trae')
+    vi.stubEnv('TRAE_HOME', traeOwn)
+    const signIn = (trae: Record<string, unknown>) => {
+      mkdirSync(path.join(traeOwn, 'cli'), { recursive: true })
+      writeFileSync(path.join(traeOwn, 'cli', 'auth.json'), JSON.stringify({ trae: { refresh_token: 'r', region: 'CN', ...trae } }))
+    }
+    signIn({ access_token: 'jwt-a', user_id: 'user-a', user_name: 'a' })
+    const adapter = adapters.adapterOf('trae')
+    const status = vi.fn(async () => ({ active: true, checkedIn: false, streakDays: null }))
+    vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'trae'
+      ? { ...adapter, accounts: { ...adapter.accounts!, checkin: { timezone: 'Asia/Shanghai', status, claim: async () => ({ claimed: true, credit: 100, streakDays: null }) } } }
+      : originalAdapterOf(agent))
+    const told: Array<[string, string]> = []
+    const accounts = store({ checkinChanged: (_agent, id, read) => told.push([id, read.state]) })
+    await accounts.load()
+    await accounts.setCheckinEnabled('trae', true)
+    await accounts.setCheckin('trae', 'default', true)
+    expect(accounts.claimsCheckin('trae', 'default')).toBe(true)
+    expect(await accounts.checkinClaimAuth('trae', 'default')).toMatchObject({ token: 'jwt-a', userId: 'user-a' })
+    // Kept with the user, not shown: the page sees only the switch.
+    expect(JSON.stringify(accounts.list())).not.toContain('user-a')
+
+    // B signs in to the same account: A's choice claims nothing for B, and the switch reads off until B turns it on.
+    signIn({ access_token: 'jwt-b', user_id: 'user-b', user_name: 'b' })
+    expect(await accounts.checkinClaimAuth('trae', 'default')).toBeNull()
+    await accounts.refresh('trae')
+    expect(accounts.claimsCheckin('trae', 'default')).toBe(false)
+    expect(accounts.list().accounts.find((account) => account.agent === 'trae' && account.id === 'default')?.checkin).toBe(false)
+    expect((await accounts.setCheckin('trae', 'default', true)).checkin).toBe(true)
+    expect(await accounts.checkinClaimAuth('trae', 'default')).toMatchObject({ userId: 'user-b' })
+
+    // What the daily claim read and claimed is kept as the page's reading and told to open pages.
+    const auth = (await accounts.checkinClaimAuth('trae', 'default'))!
+    accounts.recordCheckin('trae', 'default', auth, { claim: { claimed: true, credit: 100, streakDays: null } })
+    expect(told.at(-1)).toEqual(['default', 'checked-in'])
+    expect(await accounts.checkinStatus('trae', 'default')).toMatchObject({ state: 'checked-in' })
+    expect(status).not.toHaveBeenCalled()
+
+    // Off takes every account's daily claim with it; on again claims nothing until an account is turned on again.
+    expect((await accounts.setCheckinEnabled('trae', false)).checkinAgents).toEqual([])
+    expect(await accounts.checkinClaimAuth('trae', 'default')).toBeNull()
+    await accounts.setCheckinEnabled('trae', true)
+    expect(accounts.claimsCheckin('trae', 'default')).toBe(false)
+    expect(await accounts.checkinClaimAuth('trae', 'default')).toBeNull()
+    await settled(accounts)
+  })
+
+  describe('non-blocking background initial verification', () => {
+    it('returns from load() without waiting for external CLI checks and verifies accounts in the background', async () => {
+      const qoderGate = deferred<{ email: string | null; identity: string | null; signedIn: boolean | null }>()
+      const qoderCheck = vi.fn(() => qoderGate.promise)
+      const qodercnCheck = vi.fn(async (): Promise<{ email: string | null; identity: string | null; signedIn: boolean | null }> => ({
+        email: null, identity: null, signedIn: null
+      }))
+      const qoderAdapter = originalAdapterOf('qoder')
+      const qodercnAdapter = originalAdapterOf('qodercn')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => {
+        if (agent === 'qoder') return { ...qoderAdapter, accounts: { ...qoderAdapter.accounts!, checkIdentity: qoderCheck } }
+        if (agent === 'qodercn') return { ...qodercnAdapter, accounts: { ...qodercnAdapter.accounts!, checkIdentity: qodercnCheck } }
+        return originalAdapterOf(agent)
+      })
+
+      const accounts = store()
+      await accounts.load()
+      // load() must complete without invoking slow external CLI probes.
+      expect(qoderCheck).not.toHaveBeenCalled()
+      expect(accounts.list().accounts.find((a) => a.agent === 'qoder' && a.id === 'default')).toMatchObject({
+        signedIn: false, authState: 'checking'
+      })
+
+      let settledFlag = false
+      const waitSettled = accounts.whenInitialCheckSettled().then(() => { settledFlag = true })
+      const bg = accounts.startInitialCheck()
+      await vi.waitFor(() => expect(qoderCheck).toHaveBeenCalledTimes(1))
+      // Concurrent startup callers (UsageService / EnvironmentService) coalesce onto the running initial check.
+      const concurrentUsage = accounts.homes().find((h) => h.agent === 'qoder' && h.id === 'default')!.identify!()
+      const concurrentEnv = accounts.activeSignedIn('qoder')
+      expect(qoderCheck).toHaveBeenCalledTimes(1)
+      expect(settledFlag).toBe(false)
+
+      // Failed/timed-out probe transitions from 'checking' to 'failed' without staying stuck.
+      await vi.waitFor(() => expect(accounts.list().accounts.find((a) => a.agent === 'qodercn' && a.id === 'default')?.authState).toBe('failed'))
+
+      qoderGate.resolve({ email: 'fast@qoder.test', identity: 'fast@qoder.test', signedIn: true })
+      await Promise.all([bg, waitSettled])
+      expect(settledFlag).toBe(true)
+      expect(await concurrentEnv).toBe(true)
+      expect(await concurrentUsage).toMatchObject({ exists: true, identity: 'fast@qoder.test', signedIn: true })
+      expect(accounts.list().accounts.find((a) => a.agent === 'qoder' && a.id === 'default')).toMatchObject({
+        signedIn: true, authState: 'signed-in', email: 'fast@qoder.test'
+      })
+      expect(changes.at(-1)?.accounts).toContainEqual(expect.objectContaining({
+        agent: 'qoder', id: 'default', signedIn: true, authState: 'signed-in', email: 'fast@qoder.test'
+      }))
+      await settled(accounts)
+    })
+
+    it('holds auto-switching while an agent still has checking accounts, then switches once verification settles', async () => {
+      const gate = deferred<boolean | null>()
+      const claudeAdapter = originalAdapterOf('claude')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'claude'
+        ? { ...claudeAdapter, signedIn: (home) => home ? gate.promise : Promise.resolve(true) }
+        : originalAdapterOf(agent))
+      writeFileSync(path.join(root, 'agent-accounts.json'), JSON.stringify({
+        version: 1,
+        accounts: [
+          { id: 'default', agent: 'claude', label: null, email: 'a@test', plan: null, createdAt: 0 },
+          { id: 'spare', agent: 'claude', label: 'Spare', email: 'b@test', plan: null, createdAt: 1 }
+        ],
+        active: { claude: 'default' },
+        autoSwitch: true
+      }))
+
+      const accounts = store()
+      await accounts.load()
+      const bg = accounts.startInitialCheck()
+      const readings = [usage('default', 100), usage('spare', 10)]
+      // Must not prematurely give up or record a failed switch while spare is still 'checking'.
+      expect(accounts.switchFrom('claude', 'default', readings, NOW)).toBeNull()
+      accounts.observeUsage(readings, NOW)
+      expect(accounts.activeOf('claude')).toBe('default')
+
+      gate.resolve(true)
+      await bg
+      accounts.observeUsage(readings, NOW)
+      expect(accounts.activeOf('claude')).toBe('spare')
+      await settled(accounts)
+    })
+
+    it('lets an explicit refresh supersede a slower initial check so stale identity never overwrites newer state', async () => {
+      const initialGate = deferred<{ email: string | null; identity: string | null; signedIn: boolean | null }>()
+      const refreshGate = deferred<{ email: string | null; identity: string | null; signedIn: boolean | null }>()
+      let calls = 0
+      const qoderAdapter = originalAdapterOf('qoder')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'qoder'
+        ? {
+            ...qoderAdapter,
+            accounts: {
+              ...qoderAdapter.accounts!,
+              checkIdentity: vi.fn((_home, options) => {
+                calls += 1
+                return options?.fresh ? refreshGate.promise : initialGate.promise
+              })
+            }
+          }
+        : originalAdapterOf(agent))
+
+      const accounts = store()
+      await accounts.load()
+      const bg = accounts.startInitialCheck()
+      await vi.waitFor(() => expect(calls).toBe(1))
+
+      // Explicit refresh starts a fresh check instead of reusing the stale initial probe.
+      const refreshing = accounts.refresh('qoder')
+      await vi.waitFor(() => expect(calls).toBe(2))
+      // Background startup callers arriving during an explicit refresh coalesce onto it instead of
+      // superseding its token, and an earlier initial check finishing must not mark the slot failed.
+      const bgUsage = accounts.homes().find((h) => h.agent === 'qoder' && h.id === 'default')!.identify!()
+      const bgEnv = accounts.activeSignedIn('qoder')
+      expect(calls).toBe(2)
+
+      initialGate.resolve({ email: 'old@qoder.test', identity: 'old@qoder.test', signedIn: true })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(accounts.list().accounts.find((a) => a.agent === 'qoder' && a.id === 'default')?.authState).toBe('checking')
+
+      refreshGate.resolve({ email: 'new@qoder.test', identity: 'new@qoder.test', signedIn: true })
+      await Promise.all([refreshing, bg, bgUsage, bgEnv])
+      expect(await bgEnv).toBe(true)
+      expect(accounts.list().accounts.find((a) => a.agent === 'qoder' && a.id === 'default')).toMatchObject({
+        signedIn: true, authState: 'signed-in', email: 'new@qoder.test'
+      })
+      await settled(accounts)
+    })
+
+    it('resolves whenInitialCheckSettled per agent, replays a session limit switch after checking settles, and notifies quotaRestored', async () => {
+      const slowQoder = deferred<{ email: string | null; identity: string | null; signedIn: boolean | null }>()
+      const claudeSpare = deferred<boolean | null>()
+      const qoderAdapter = originalAdapterOf('qoder')
+      const claudeAdapter = originalAdapterOf('claude')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => {
+        if (agent === 'qoder') return { ...qoderAdapter, accounts: { ...qoderAdapter.accounts!, checkIdentity: () => slowQoder.promise } }
+        if (agent === 'claude') return { ...claudeAdapter, signedIn: (home) => home ? claudeSpare.promise : Promise.resolve(true) }
+        return originalAdapterOf(agent)
+      })
+      writeFileSync(path.join(root, 'agent-accounts.json'), JSON.stringify({
+        version: 1,
+        accounts: [
+          { id: 'default', agent: 'claude', label: null, email: 'a@test', plan: null, createdAt: 0 },
+          { id: 'spare', agent: 'claude', label: 'Spare', email: 'b@test', plan: null, createdAt: 1 }
+        ],
+        active: { claude: 'default' },
+        autoSwitch: true
+      }))
+
+      const restored: string[] = []
+      const accounts = store({ quotaRestored: (agent) => restored.push(agent) })
+      await accounts.load()
+      const bg = accounts.startInitialCheck()
+
+      // Session limit hit while spare is still verifying and usage snapshot does not yet show exhausted.
+      const nonExhaustedReadings = [usage('default', 50), usage('spare', 10)]
+      expect(accounts.switchFrom('claude', 'default', nonExhaustedReadings, NOW)).toBeNull()
+      expect(accounts.activeOf('claude')).toBe('default')
+
+      claudeSpare.resolve(true)
+      // Claude settles without waiting on slow Qoder.
+      await accounts.whenInitialCheckSettled('claude')
+      accounts.observeUsage(nonExhaustedReadings, NOW)
+      expect(accounts.activeOf('claude')).toBe('spare')
+      expect(restored).toEqual(['claude'])
+
+      slowQoder.resolve({ email: 'q@test', identity: 'q@test', signedIn: true })
+      await bg
+      await settled(accounts)
+    })
+
+    it('clears pendingSwitchFrom on manual activate and never replays a stale switch when switching back', async () => {
+      const spareGate = deferred<boolean | null>()
+      const claudeAdapter = originalAdapterOf('claude')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'claude'
+        ? { ...claudeAdapter, signedIn: (home) => home ? spareGate.promise : Promise.resolve(true) }
+        : originalAdapterOf(agent))
+      writeFileSync(path.join(root, 'agent-accounts.json'), JSON.stringify({
+        version: 1,
+        accounts: [
+          { id: 'default', agent: 'claude', label: null, email: 'a@test', plan: null, createdAt: 0 },
+          { id: 'spare', agent: 'claude', label: 'Spare', email: 'b@test', plan: null, createdAt: 1 }
+        ],
+        active: { claude: 'default' },
+        autoSwitch: true
+      }))
+
+      const restored: string[] = []
+      const accounts = store({ quotaRestored: (agent) => restored.push(agent) })
+      await accounts.load()
+      const bg = accounts.startInitialCheck()
+
+      // 1. Account A hits a limit while spare B is still checking.
+      const nonExhaustedReadings = [usage('default', 20), usage('spare', 10)]
+      expect(accounts.switchFrom('claude', 'default', nonExhaustedReadings, NOW)).toBeNull()
+      expect(accounts.activeOf('claude')).toBe('default')
+
+      // 2. User manually switches to B.
+      await accounts.activate('claude', 'spare')
+      expect(accounts.activeOf('claude')).toBe('spare')
+
+      // 3. B finishes checking and usage updates arrive.
+      spareGate.resolve(true)
+      await bg
+      accounts.observeUsage(nonExhaustedReadings, NOW)
+      expect(accounts.activeOf('claude')).toBe('spare')
+      expect(restored).toEqual([])
+
+      // 4. Later, user manually switches back to A (whose quota has recovered).
+      await accounts.activate('claude', 'default')
+      expect(accounts.activeOf('claude')).toBe('default')
+
+      // 5. Next usage update must keep A active and must NOT fire quotaRestored.
+      accounts.observeUsage(nonExhaustedReadings, NOW)
+      expect(accounts.activeOf('claude')).toBe('default')
+      expect(restored).toEqual([])
+      await settled(accounts)
+    })
+
+    it('clears pendingSwitchFrom when auto-switch is turned off before checking finishes', async () => {
+      const spareGate = deferred<boolean | null>()
+      const claudeAdapter = originalAdapterOf('claude')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'claude'
+        ? { ...claudeAdapter, signedIn: (home) => home ? spareGate.promise : Promise.resolve(true) }
+        : originalAdapterOf(agent))
+      writeFileSync(path.join(root, 'agent-accounts.json'), JSON.stringify({
+        version: 1,
+        accounts: [
+          { id: 'default', agent: 'claude', label: null, email: 'a@test', plan: null, createdAt: 0 },
+          { id: 'spare', agent: 'claude', label: 'Spare', email: 'b@test', plan: null, createdAt: 1 }
+        ],
+        active: { claude: 'default' },
+        autoSwitch: true
+      }))
+
+      const restored: string[] = []
+      const accounts = store({ quotaRestored: (agent) => restored.push(agent) })
+      await accounts.load()
+      const bg = accounts.startInitialCheck()
+
+      const nonExhaustedReadings = [usage('default', 20), usage('spare', 10)]
+      expect(accounts.switchFrom('claude', 'default', nonExhaustedReadings, NOW)).toBeNull()
+      await accounts.setAutoSwitch(false)
+      spareGate.resolve(true)
+      await bg
+      await accounts.setAutoSwitch(true)
+
+      accounts.observeUsage(nonExhaustedReadings, NOW)
+      expect(accounts.activeOf('claude')).toBe('default')
+      expect(restored).toEqual([])
+      await settled(accounts)
+    })
+
+    it('reuses defaultSignedIn in activeSignedIn only for opt-in adapters on the default slot', async () => {
+      const qoderSignedIn = vi.fn(async (home?: string) => Boolean(home))
+      const kiroSignedIn = vi.fn(async () => true)
+      const traeSignedIn = vi.fn(async () => true)
+      const qoderAdapter = originalAdapterOf('qoder')
+      const kiroAdapter = originalAdapterOf('kiro')
+      const traeAdapter = originalAdapterOf('trae')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => {
+        if (agent === 'qoder') return { ...qoderAdapter, signedIn: qoderSignedIn, accounts: { ...qoderAdapter.accounts!, checkIdentity: async () => ({ email: null, identity: null, signedIn: false }) } }
+        if (agent === 'kiro') return { ...kiroAdapter, signedIn: kiroSignedIn }
+        if (agent === 'trae') return { ...traeAdapter, signedIn: traeSignedIn, accounts: { ...traeAdapter.accounts!, checkIdentity: async () => ({ email: null, identity: null, signedIn: true }) } }
+        return originalAdapterOf(agent)
+      })
+      writeFileSync(path.join(root, 'agent-accounts.json'), JSON.stringify({
+        version: 1,
+        accounts: [
+          { id: 'default', agent: 'qoder', label: null, email: null, plan: null, createdAt: 0 },
+          { id: 'work', agent: 'qoder', label: 'Work', email: 'w@test', plan: null, createdAt: 1 }
+        ],
+        active: { qoder: 'default' },
+        autoSwitch: true
+      }))
+
+      const accounts = store()
+      await accounts.load()
+      await accounts.startInitialCheck()
+
+      // Opt-in multi-account adapter (qoder) on default slot with non-null defaultSignedIn short-circuits.
+      expect(qoderAdapter.detectChecksDefaultSignIn).toBe(true)
+      expect(await accounts.activeSignedIn('qoder', false)).toBe(false)
+      expect(qoderSignedIn).not.toHaveBeenCalled()
+
+      // Passing null or undefined must NOT short-circuit.
+      expect(await accounts.activeSignedIn('qoder', null)).toBe(false)
+      expect(qoderSignedIn).toHaveBeenCalledTimes(1)
+      expect(await accounts.activeSignedIn('qoder', undefined)).toBe(false)
+      expect(qoderSignedIn).toHaveBeenCalledTimes(2)
+
+      // Non-default active account must NOT short-circuit onto defaultSignedIn.
+      await accounts.activate('qoder', 'work')
+      expect(await accounts.activeSignedIn('qoder', false)).toBe(true)
+      expect(qoderSignedIn).toHaveBeenCalledTimes(3)
+
+      // Opt-in non-multi-account adapter (kiro) short-circuits when defaultSignedIn is non-null.
+      expect(kiroAdapter.detectChecksDefaultSignIn).toBe(true)
+      expect(await accounts.activeSignedIn('kiro', false)).toBe(false)
+      expect(kiroSignedIn).not.toHaveBeenCalled()
+
+      // Non-opt-in adapter (trae: detect runs `traecli login status`, signedIn reads cli/auth.json)
+      // must NOT short-circuit even on default slot with defaultSignedIn === false.
+      expect(traeAdapter.detectChecksDefaultSignIn).toBeUndefined()
+      expect(await accounts.activeSignedIn('trae', false)).toBe(true)
+      expect(traeSignedIn).toHaveBeenCalledTimes(1)
+      await settled(accounts)
+    })
+
+    it('opts into detectChecksDefaultSignIn only for adapters whose detect() matches signedIn(undefined)', () => {
+      const expectedOptIn = new Set(['antigravity', 'codebuddy', 'gemini', 'kiro', 'qoder', 'qodercn', 'raccoon'])
+      for (const agent of AGENT_KINDS) {
+        expect(originalAdapterOf(agent).detectChecksDefaultSignIn, agent).toBe(expectedOptIn.has(agent) ? true : undefined)
+      }
+      expect(originalAdapterOf('trae').detectChecksDefaultSignIn).toBeUndefined()
+      expect(originalAdapterOf('workbuddy').detectChecksDefaultSignIn).toBeUndefined()
+    })
+
+    it('keeps a limit hit recorded on the newly activated account while activate persistence is in flight', async () => {
+      const thirdGate = deferred<boolean | null>()
+      const releaseGate = deferred<void>()
+      const claudeAdapter = originalAdapterOf('claude')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'claude'
+        ? {
+            ...claudeAdapter,
+            signedIn: (home) => home?.endsWith('third') ? thirdGate.promise : Promise.resolve(true)
+          }
+        : originalAdapterOf(agent))
+      writeFileSync(path.join(root, 'agent-accounts.json'), JSON.stringify({
+        version: 1,
+        accounts: [
+          { id: 'default', agent: 'claude', label: null, email: 'a@test', plan: null, createdAt: 0 },
+          { id: 'spare', agent: 'claude', label: 'Spare', email: 'b@test', plan: null, createdAt: 1 },
+          { id: 'third', agent: 'claude', label: 'Third', email: 'c@test', plan: null, createdAt: 2 },
+          { id: 'old', agent: 'claude', label: 'Old', email: 'd@test', plan: null, createdAt: 3 }
+        ],
+        active: { claude: 'default' },
+        autoSwitch: true
+      }))
+
+      const restored: string[] = []
+      const accounts = store({
+        quotaRestored: (agent) => restored.push(agent),
+        releaseIdle: async (_agent, id) => { if (id === 'old') await releaseGate.promise },
+        signOut: async () => {}
+      })
+      await accounts.load()
+      const bg = accounts.startInitialCheck()
+
+      // Hold the serialized persistence queue so activate('claude', 'spare') awaits after updating active.
+      const removing = accounts.remove('claude', 'old')
+      await Promise.resolve()
+
+      const activating = accounts.activate('claude', 'spare')
+      expect(accounts.activeOf('claude')).toBe('spare')
+
+      // While activate()'s write is still pending, spare hits a limit with default exhausted and third checking.
+      const readings = [usage('default', 100), usage('spare', 20), usage('third', 10)]
+      expect(accounts.switchFrom('claude', 'spare', readings, NOW)).toBeNull()
+
+      releaseGate.resolve()
+      await Promise.all([removing, activating])
+
+      thirdGate.resolve(true)
+      await bg
+      accounts.observeUsage(readings, NOW)
+      expect(accounts.activeOf('claude')).toBe('third')
+      expect(restored).toEqual(['claude'])
+      await settled(accounts)
+    })
+
+    it('clears pendingSwitchFrom when re-activating the currently active account', async () => {
+      const spareGate = deferred<boolean | null>()
+      const claudeAdapter = originalAdapterOf('claude')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'claude'
+        ? { ...claudeAdapter, signedIn: (home) => home ? spareGate.promise : Promise.resolve(true) }
+        : originalAdapterOf(agent))
+      writeFileSync(path.join(root, 'agent-accounts.json'), JSON.stringify({
+        version: 1,
+        accounts: [
+          { id: 'default', agent: 'claude', label: null, email: 'a@test', plan: null, createdAt: 0 },
+          { id: 'spare', agent: 'claude', label: 'Spare', email: 'b@test', plan: null, createdAt: 1 }
+        ],
+        active: { claude: 'default' },
+        autoSwitch: true
+      }))
+
+      const restored: string[] = []
+      const accounts = store({ quotaRestored: (agent) => restored.push(agent) })
+      await accounts.load()
+      const bg = accounts.startInitialCheck()
+      const readings = [usage('default', 20), usage('spare', 10)]
+
+      expect(accounts.switchFrom('claude', 'default', readings, NOW)).toBeNull()
+      await accounts.activate('claude', 'default')
+
+      spareGate.resolve(true)
+      await bg
+      accounts.observeUsage(readings, NOW)
+      expect(accounts.activeOf('claude')).toBe('default')
+      expect(restored).toEqual([])
+      await settled(accounts)
+    })
+
+    it('clears pendingSwitchFrom when the spent account is removed', async () => {
+      const thirdGate = deferred<boolean | null>()
+      const claudeAdapter = originalAdapterOf('claude')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'claude'
+        ? {
+            ...claudeAdapter,
+            signedIn: (home) => !home ? Promise.resolve(false) : home.endsWith('third') ? thirdGate.promise : Promise.resolve(true)
+          }
+        : originalAdapterOf(agent))
+      writeFileSync(path.join(root, 'agent-accounts.json'), JSON.stringify({
+        version: 1,
+        accounts: [
+          { id: 'default', agent: 'claude', label: null, email: null, plan: null, createdAt: 0 },
+          { id: 'spare', agent: 'claude', label: 'Spare', email: 'b@test', plan: null, createdAt: 1 },
+          { id: 'third', agent: 'claude', label: 'Third', email: 'c@test', plan: null, createdAt: 2 }
+        ],
+        active: { claude: 'spare' },
+        autoSwitch: true
+      }))
+
+      const restored: string[] = []
+      const accounts = store({ quotaRestored: (agent) => restored.push(agent), signOut: async () => {} })
+      await accounts.load()
+      const bg = accounts.startInitialCheck()
+      const readings = [usage('default', 10), usage('spare', 20), usage('third', 10)]
+
+      expect(accounts.switchFrom('claude', 'spare', readings, NOW)).toBeNull()
+      await accounts.remove('claude', 'spare')
+      expect(accounts.activeOf('claude')).toBe('default')
+
+      thirdGate.resolve(true)
+      await bg
+      accounts.observeUsage(readings, NOW)
+      expect(accounts.activeOf('claude')).toBe('default')
+      expect(restored).toEqual([])
+      await settled(accounts)
+    })
+
+    it('preserves the active account pending switch when a late switchFrom arrives for an older account', async () => {
+      const thirdGate = deferred<boolean | null>()
+      const claudeAdapter = originalAdapterOf('claude')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'claude'
+        ? {
+            ...claudeAdapter,
+            signedIn: (home) => home?.endsWith('third') ? thirdGate.promise : Promise.resolve(true)
+          }
+        : originalAdapterOf(agent))
+      writeFileSync(path.join(root, 'agent-accounts.json'), JSON.stringify({
+        version: 1,
+        accounts: [
+          { id: 'default', agent: 'claude', label: null, email: 'a@test', plan: null, createdAt: 0 },
+          { id: 'spare', agent: 'claude', label: 'Spare', email: 'b@test', plan: null, createdAt: 1 },
+          { id: 'third', agent: 'claude', label: 'Third', email: 'c@test', plan: null, createdAt: 2 }
+        ],
+        active: { claude: 'spare' },
+        autoSwitch: true
+      }))
+
+      const restored: string[] = []
+      const accounts = store({ quotaRestored: (agent) => restored.push(agent) })
+      await accounts.load()
+      const bg = accounts.startInitialCheck()
+      const readings = [usage('default', 100), usage('spare', 20), usage('third', 10)]
+
+      // Active account spare hits limit while third is still checking.
+      expect(accounts.switchFrom('claude', 'spare', readings, NOW)).toBeNull()
+
+      // Late limit event for old account default arrives while spare's snapshot is not yet exhausted.
+      expect(accounts.switchFrom('claude', 'default', readings, NOW)).toBe('spare')
+
+      thirdGate.resolve(true)
+      await bg
+      accounts.observeUsage(readings, NOW)
+      expect(accounts.activeOf('claude')).toBe('third')
+      expect(restored).toEqual(['claude'])
+      await settled(accounts)
+    })
+
+    it('does not fabricate a pending switch on current when a late switchFrom for an older account arrives during temporary exhaustion', async () => {
+      const thirdGate = deferred<boolean | null>()
+      const claudeAdapter = originalAdapterOf('claude')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'claude'
+        ? {
+            ...claudeAdapter,
+            signedIn: (home) => home?.endsWith('third') ? thirdGate.promise : Promise.resolve(true)
+          }
+        : originalAdapterOf(agent))
+      writeFileSync(path.join(root, 'agent-accounts.json'), JSON.stringify({
+        version: 1,
+        accounts: [
+          { id: 'default', agent: 'claude', label: null, email: 'a@test', plan: null, createdAt: 0 },
+          { id: 'spare', agent: 'claude', label: 'Spare', email: 'b@test', plan: null, createdAt: 1 },
+          { id: 'third', agent: 'claude', label: 'Third', email: 'c@test', plan: null, createdAt: 2 }
+        ],
+        active: { claude: 'spare' },
+        autoSwitch: true
+      }))
+
+      const restored: string[] = []
+      const accounts = store({ quotaRestored: (agent) => restored.push(agent) })
+      await accounts.load()
+      const bg = accounts.startInitialCheck()
+
+      // Late limit event for old account default arrives while active spare's usage snapshot also
+      // momentarily reports exhausted and third is still checking.
+      const exhaustedReadings = [usage('default', 100), usage('spare', 100), usage('third', 10)]
+      expect(accounts.switchFrom('claude', 'default', exhaustedReadings, NOW)).toBeNull()
+
+      // By the time third finishes checking, spare's quota has recovered; observeUsage must keep
+      // spare active and must not fire quotaRestored.
+      thirdGate.resolve(true)
+      await bg
+      const recoveredReadings = [usage('default', 100), usage('spare', 20), usage('third', 10)]
+      accounts.observeUsage(recoveredReadings, NOW)
+      expect(accounts.activeOf('claude')).toBe('spare')
+      expect(restored).toEqual([])
+      await settled(accounts)
+    })
+
+    it('defensively discards stale pendingSwitchFrom in observeUsage when active no longer matches pending.spent', async () => {
+      const spareGate = deferred<boolean | null>()
+      const claudeAdapter = originalAdapterOf('claude')
+      vi.spyOn(adapters, 'adapterOf').mockImplementation((agent) => agent === 'claude'
+        ? { ...claudeAdapter, signedIn: (home) => home ? spareGate.promise : Promise.resolve(true) }
+        : originalAdapterOf(agent))
+      writeFileSync(path.join(root, 'agent-accounts.json'), JSON.stringify({
+        version: 1,
+        accounts: [
+          { id: 'default', agent: 'claude', label: null, email: 'a@test', plan: null, createdAt: 0 },
+          { id: 'spare', agent: 'claude', label: 'Spare', email: 'b@test', plan: null, createdAt: 1 }
+        ],
+        active: { claude: 'default' },
+        autoSwitch: true
+      }))
+
+      const restored: string[] = []
+      const accounts = store({ quotaRestored: (agent) => restored.push(agent) })
+      await accounts.load()
+      const bg = accounts.startInitialCheck()
+      const nonExhaustedReadings = [usage('default', 20), usage('spare', 10)]
+
+      // Record pending switch for default while spare is checking.
+      expect(accounts.switchFrom('claude', 'default', nonExhaustedReadings, NOW)).toBeNull()
+      spareGate.resolve(true)
+      await bg
+
+      // Exercise the defensive observeUsage() branch directly by presenting a different current active
+      // without going through activate().
+      const originalActiveOf = accounts.activeOf.bind(accounts)
+      const activeSpy = vi.spyOn(accounts, 'activeOf').mockImplementation((agent) => agent === 'claude' ? 'spare' : originalActiveOf(agent))
+      accounts.observeUsage(nonExhaustedReadings, NOW)
+      expect(restored).toEqual([])
+
+      // Once activeOf returns default again, the stale pending must already be gone.
+      activeSpy.mockRestore()
+      accounts.observeUsage(nonExhaustedReadings, NOW)
+      expect(accounts.activeOf('claude')).toBe('default')
+      expect(restored).toEqual([])
+      await settled(accounts)
+    })
   })
 })

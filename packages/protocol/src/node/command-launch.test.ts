@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { commandExists, parseWindowsShim, planLaunch, resolveCommand, type LaunchHost } from './command-launch'
+import { commandExists, launchFile, parseWindowsShim, planLaunch, resolveCommand, type LaunchHost } from './command-launch'
 
 // What npm's cmd-shim writes today, for codex.
 const NPM_SHIM = [
@@ -24,6 +24,18 @@ const NPM9_SHIM = [
   '@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0', '',
   'IF EXIST "%dp0%\\node.exe" (', '  SET "_prog=%dp0%\\node.exe"', ') ELSE (', '  SET "_prog=node"', ')', '',
   'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & set PATHEXT=%PATHEXT:;.JS;=;% & "%_prog%"  "%dp0%\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js" %*'
+].join('\r\n')
+
+// What Pi's own installer (pi.dev/install.ps1, Pi 1.10) writes, without and with its standalone node.
+const PI_TAIL = [
+  'SET "pi_exit_code=%ERRORLEVEL%"', 'IF "%pi_exit_code%"=="9009" (', '  IF "%node%"=="node" (', '    "%SystemRoot%\\System32\\where.exe" /Q node',
+  '    IF ERRORLEVEL 1 GOTO node_missing', '  ) ELSE IF NOT EXIST "%node%" GOTO node_missing', ')', 'EXIT /B %pi_exit_code%', ':node_missing',
+  'ECHO Pi could not find Node.js. Install Node.js 22.19.0 or newer, or rerun the installer at https://pi.dev. 1>&2', 'EXIT /B %pi_exit_code%', ''
+]
+const PI_SHIM = ['@ECHO off', 'SETLOCAL', 'SET "node=node"', '"%node%" "%~dp0pi-launcher.js" %*', ...PI_TAIL].join('\r\n')
+const PI_STANDALONE_SHIM = [
+  '@ECHO off', 'SETLOCAL', 'SET "node=node"', 'IF EXIST "%LOCALAPPDATA%\\pi-node\\current\\node.exe" SET "node=%LOCALAPPDATA%\\pi-node\\current\\node.exe"',
+  '"%node%" "%~dp0pi-launcher.js" %*', ...PI_TAIL
 ].join('\r\n')
 
 // A Windows machine in memory: a file is its path, with contents.
@@ -49,6 +61,15 @@ describe('parseWindowsShim', () => {
 
   it('reads a shim that runs an exe directly', () => {
     expect(parseWindowsShim('@ECHO off\r\n"%~dp0\\bin\\tool.exe"   %*\r\n')).toEqual({ kind: 'direct', target: 'bin\\tool.exe' })
+  })
+
+  it("reads the launcher Pi's own installer writes", () => {
+    expect(parseWindowsShim(PI_SHIM)).toEqual({ kind: 'pi', script: 'pi-launcher.js', standaloneNode: false })
+    expect(parseWindowsShim(PI_STANDALONE_SHIM)).toEqual({ kind: 'pi', script: 'pi-launcher.js', standaloneNode: true })
+    expect(parseWindowsShim(PI_SHIM.replace('pi-launcher.js" %*', 'pi-launcher.js" %* & calc'))).toBeNull()
+    expect(parseWindowsShim(PI_SHIM.replace('EXIT /B %pi_exit_code%\r\n:node_missing', 'calc\r\nEXIT /B %pi_exit_code%\r\n:node_missing'))).toBeNull()
+    expect(parseWindowsShim(PI_SHIM.replace('https://pi.dev. 1>&2', 'https://pi.dev. & calc 1>&2'))).toBeNull()
+    expect(parseWindowsShim(PI_SHIM.replace('%~dp0pi-launcher.js', '%~dp0..\\%OTHER%.js'))).toBeNull()
   })
 
   it('refuses anything it does not recognise exactly', () => {
@@ -118,6 +139,23 @@ describe('planLaunch on Windows', () => {
     expect(() => planLaunch('codex', [], 'C:\\', env, host)).toThrow('command-needs-shell')
   })
 
+  it("runs Pi's own launcher through the node it installed, else the one on PATH", () => {
+    const piEnv = { ...env, Path: 'C:\\Users\\me\\.pi\\agent\\bin;C:\\Program Files\\nodejs', LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local' }
+    const files = { 'C:\\Users\\me\\.pi\\agent\\bin\\pi-launcher.js': '', 'C:\\Program Files\\nodejs\\node.exe': '' }
+    const standalone = 'C:\\Users\\me\\AppData\\Local\\pi-node\\current\\node.exe'
+    const launcher = 'C:\\Users\\me\\.pi\\agent\\bin\\pi-launcher.js'
+    expect(planLaunch('pi', ['--version'], 'C:\\', piEnv, windows({ ...files, 'C:\\Users\\me\\.pi\\agent\\bin\\pi.cmd': PI_SHIM, [standalone]: '' }))).toEqual({
+      file: 'C:\\Program Files\\nodejs\\node.exe', args: [launcher, '--version'], env: piEnv
+    })
+    expect(planLaunch('pi', ['--mode', 'rpc'], 'C:\\', piEnv, windows({ ...files, 'C:\\Users\\me\\.pi\\agent\\bin\\pi.cmd': PI_STANDALONE_SHIM, [standalone]: '' }))).toEqual({
+      file: standalone, args: [launcher, '--mode', 'rpc'], env: piEnv
+    })
+    // The standalone node was removed: the launcher falls back to PATH, as the .cmd would.
+    expect(planLaunch('pi', [], 'C:\\', piEnv, windows({ ...files, 'C:\\Users\\me\\.pi\\agent\\bin\\pi.cmd': PI_STANDALONE_SHIM })).file).toBe('C:\\Program Files\\nodejs\\node.exe')
+    // No launcher script beside it.
+    expect(() => planLaunch('pi', [], 'C:\\', piEnv, windows({ 'C:\\Users\\me\\.pi\\agent\\bin\\pi.cmd': PI_SHIM, 'C:\\Program Files\\nodejs\\node.exe': '' }))).toThrow('command-needs-shell')
+  })
+
   it('runs a Volta shim through volta.exe, by the name it was found under', () => {
     const shim = '@echo off\nvolta run %~n0 %*\n'
     const voltaEnv = { Path: 'D:\\Volta\\bin;C:\\Program Files\\Volta', PATHEXT: '.COM;.EXE;.BAT;.CMD' }
@@ -144,6 +182,15 @@ describe('planLaunch on Windows', () => {
     })
     // Windows PowerShell would drop the quotes.
     expect(() => planLaunch('cursor-agent', ['say "hi"'], 'C:\\', { ...env, SystemRoot: 'C:\\Windows' }, host)).toThrow('command-needs-shell')
+  })
+
+  it('skips bare PowerShell scripts on PATH even when PATHEXT lists them', () => {
+    const search = { ...env, PATHEXT: '.PS1;.EXE;.CMD' }
+    const script = 'C:\\npm\\codex.ps1'
+    const exe = 'C:\\Program Files\\nodejs\\codex.exe'
+    expect(planLaunch('codex', [], 'C:\\work', search, windows({ [script]: '', [exe]: '' }))).toMatchObject({ file: exe })
+    expect(resolveCommand('codex', 'C:\\work', search, windows({ [script]: '' }))).toBeNull()
+    expect(() => launchFile(script, [], search, windows({ [script]: '' }))).toThrow('command-needs-shell')
   })
 
   it('refuses a shim it cannot read, and reports a missing command', () => {

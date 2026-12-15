@@ -2,7 +2,7 @@ import { localized, t, tr } from '../i18n'
 import { useEffect, useRef, useState } from 'react'
 import { tidyProjectConfig, type ProjectConfig } from '@antumi/protocol'
 import { useOccludesBrowser } from '../browser-occlusion'
-import { perform, useCore } from '../core-store'
+import { openProjectCodingRules, perform, useCodingRulesSupported, useCore } from '../core-store'
 import { CloseIcon, SparkIcon } from './icons'
 
 type Loaded =
@@ -46,6 +46,7 @@ export function ProjectConfigDialog({ projectPath, onClose, onSaved }: { project
   useOccludesBrowser()
   const dialog = useRef<HTMLDialogElement>(null)
   const rpc = useCore((s) => s.rpc)
+  const codingRules = useCodingRulesSupported()
   const [loaded, setLoaded] = useState<Loaded>({ state: 'loading' })
   const [draft, setDraft] = useState<Draft>({ copy: '', setup: '', check: '' })
   const [saving, setSaving] = useState(false)
@@ -125,6 +126,11 @@ export function ProjectConfigDialog({ projectPath, onClose, onSaved }: { project
         <textarea className="input modal-textarea mono" rows={2} spellCheck={false} placeholder="pnpm test、go test ./...、mvn -q test…" disabled={loaded.state === 'loading'} {...field('check')} />
       </label>
       <p className="project-trust-note">{t('ProjectConfigDialog.commandsRunInYourLoginShellAtThe')}</p>
+      {codingRules && (
+        <button type="button" className="link-button" disabled={saving} onClick={() => { onClose(); openProjectCodingRules(projectPath) }}>
+          {t('CodingRules.title')}
+        </button>
+      )}
       <footer className="modal-footer"><button type="button" className="button ghost" onClick={onClose}>{t('ChatCommandSettings.cancel')}</button><button type="submit" className="button primary" disabled={loaded.state === 'loading' || saving}>{saving ? t('McpSettingsSection.saving') : t('FileEditor.save')}</button></footer>
     </form>
   </dialog>

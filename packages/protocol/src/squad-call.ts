@@ -13,6 +13,8 @@ export const SquadCall = z.object({
   // and follows its caller's mode down where that narrows below it.
   pickedMode: DelegationMode.optional(),
   state: z.enum(['queued', 'starting', 'running', 'awaiting', 'paused', 'review', 'failed', 'cancelled']),
+  // A hand-back whose task the user has already marked done. Older clients see a closed review.
+  completed: z.boolean().optional(),
   result: z.string().nullable(), error: z.string().nullable(),
   version: z.number().int().nonnegative(), deliveredVersion: z.number().int().nonnegative(),
   outcomes: z.array(z.object({ source: z.string(), dir: z.string(), branch: z.string(), base: z.string(), outcome: AgentCallWorktreeOutcome })),
@@ -28,6 +30,9 @@ export const SquadCallTarget = z.object({
   quotas: z.array(z.object({ memberId: z.string(), quota: DelegationQuota }))
 })
 export type SquadCallTarget = z.infer<typeof SquadCallTarget>
+export function squadCallState(call: Pick<SquadCall, 'state' | 'completed'>) {
+  return call.completed && call.state === 'review' ? 'completed' : call.state
+}
 export function squadCallOpen(call: Pick<SquadCall, 'state'>): boolean {
   return !['review', 'failed', 'cancelled'].includes(call.state)
 }

@@ -4,6 +4,7 @@ import * as Device from 'expo-device'
 import { randomUUID } from 'expo-crypto'
 import { create } from 'zustand'
 import {
+  AGENT_READS,
   ATTACHMENT_CHUNK_BYTES,
   AgentKind,
   ChatItem,
@@ -45,6 +46,7 @@ import {
   type RpcResult,
   type Task,
   type TaskCall,
+  type TodoGroup,
   type ModelProvider,
   AGENT_KINDS, agentReadiness, isLocked
 } from '@antumi/protocol'
@@ -60,7 +62,15 @@ import { reconcileDeliveries, type ChatDelivery } from './chat-deliveries'
 import { requestFailure as failure } from './request-failure'
 import { quotaProviders } from './quota-text'
 import { quotaNotices, conversationOnScreen, forgetPush, onPushChanged, pushOwnsAlert, stopPush, syncPush } from './push'
-import { dropCache, loadComputers, loadSettings, phoneKey, readCache, saveComputers, saveSettings, writeCache, type Computer, type ConversationListSettings, type Settings, DEFAULT_CONVERSATION_LIST } from './storage'
+import { appearanceOf, paletteOf, type AppearanceChoice, type PaletteName } from './appearance-choice'
+import { applyLook } from './theme'
+import { computerLabel, dropCache, dropDrafts, loadComputers, loadSettings, phoneKey, readCache, readDrafts, saveComputers, saveSettings, writeCache, writeDrafts, type Computer, type ProjectFilterTab, type Settings } from './storage'
+import { draftHasContent, EMPTY_DRAFT, mergeRestoredDrafts, type Draft, type DraftImage, type StoredDrafts } from './chat-drafts'
+import { todosShown } from './conversation-todos'
+import { closeSshTunnel, forgetSshPassword, listSshKeys, openSshTunnel, runSshHelper, saveSshPassword, sshAvailable, sshError, type SshTunnelInfo } from './ssh'
+import type { SshConfig, SshEndpoint } from './ssh-config'
+import { computerUrls, connectWithSsh, tunnelUrl } from './ssh-connection'
+import { helperEvents, helperFailure, pairingUri, SshPairingError } from './ssh-pairing'
 import { appendUploadedFiles, textWithoutUploadedFiles, uploadedFiles, type UploadedFile } from './uploaded-files'
 
 // The phone's one link to a computer at a time, and what it holds of it. After every connect it
@@ -68,10 +78,7 @@ import { appendUploadedFiles, textWithoutUploadedFiles, uploadedFiles, type Uplo
 
 export type LinkStatus = 'idle' | 'connecting' | 'online' | 'offline' | 'disconnected' | 'revoked'
 export type ChatView = { items: ChatItem[]; before: string | null; truncated: boolean }
-// Images in a draft are already uploaded, so they belong to the computer they went to.
-export type DraftImage = { id: string; width: number; height: number }
-export type Draft = { text: string; images: DraftImage[]; files?: UploadedFile[]; references?: ChatReference[] }
-export const EMPTY_DRAFT: Draft = { text: '', images: [] }
+export { EMPTY_DRAFT, type Draft, type DraftImage }
 
 type State = {
   ready: boolean
@@ -85,6 +92,8 @@ type State = {
   conversations: Record<string, Conversation>
   routines: RoutineSummary[] | null
   tasks: Record<string, Task>
+  // Both conversation and task snapshots have arrived for this refresh of the online link.
+  listsReady: boolean
   chats: Record<string, ChatView>
   providers: ModelProvider[]
   // Undefined until the current connection supplies its default; null means no global default.
@@ -116,6 +125,7 @@ export const useSession = create<State>()(() => ({
   conversations: {},
   routines: null,
   tasks: {},
+  listsReady: false,
   chats: {},
   providers: [],
   defaultPermissionMode: undefined,
@@ -133,8 +143,14 @@ const RETRY_MS = [1_000, 2_000, 5_000, 10_000, 30_000]
 
 let key: NoiseKeyPair | null = null
 let connection: MobileConnection | null = null
+// The SSH tunnel behind the current link, when it came through one.
+let tunnel: SshTunnelInfo | null = null
 let handshake: AbortController | null = null
+// A password the user chose not to save lives only in this process, for connections now.
+const sshPasswords = new Map<string, { endpoint?: string; jump?: string }>()
 let pairing: { computer: string; cancel: () => void } | null = null
+// An SSH pairing is not this session's own connect; a boot retry must not close its tunnel.
+let sshPairing = false
 let cancelRetry: (() => void) | undefined
 let cancelProbe: (() => void) | undefined
 let probing: MobileConnection | null = null
@@ -143,6 +159,13 @@ let serviceOwner = 0
 let generation = 0
 let attempt = 0
 let cacheTimer: ReturnType<typeof setTimeout> | null = null
+let draftTimer: ReturnType<typeof setTimeout> | null = null
+let pendingDraftComputer: string | null = null
+let draftRestore: { computerKey: string; reading: Promise<StoredDrafts>; dirty: boolean } | null = null
+const draftTimes = new Map<string, number>()
+const draftTouched = new Set<string>()
+const draftEpochs = new Map<string, number>()
+const draftWrites = new Map<string, Promise<void>>()
 let backgroundAt: number | null = null
 // A conversation can be open in more than one place at once: a chat screen and the caller's
 // handed-out card. Only the last watcher may stop the server-side watch.
@@ -182,7 +205,7 @@ async function configureComputerPush(computer: Computer): Promise<void> {
   if (!computerNotices.pushAvailable) return
   const preference = offlinePushPreferences(computer)
   await computerNotices.configurePush(offlinePairing(computer), preference.enabled, preference.recovery,
-    preference.revision, computer.name, computer.lastOnlineAt ?? 0)
+    preference.revision, computerLabel(computer), computer.lastOnlineAt ?? 0)
 }
 
 async function syncOfflinePush(link: MobileConnection, computer: Computer): Promise<void> {
@@ -211,7 +234,8 @@ function updateOfflinePush(computer: Computer): void {
 const offline = new OfflineAlerts({
   token: randomUUID,
   show: (notice) => {
-    const name = useSession.getState().computers.find((each) => offlinePairing(each) === notice.computer)?.name ?? ''
+    const computer = useSession.getState().computers.find((each) => offlinePairing(each) === notice.computer)
+    const name = computer ? computerLabel(computer) : ''
     return notice.kind === 'recovery'
       ? computerNotices.recover(notice.computer, name, t('offlineNoticeRecovered'), notice.token, notice.offlineToken)
       : computerNotices.show(notice.computer, name, t('offlineNoticeBody', { when: clock(notice.lastOnlineAt) }), notice.token, true)
@@ -324,15 +348,11 @@ function refreshNetwork(current = () => true): void {
 
 function hello(): MobileHello {
   return {
+    reads: AGENT_READS,
     name: Device.deviceName ?? Device.modelName ?? 'Phone',
     platform: Platform.OS === 'android' ? 'android' : Platform.OS === 'ios' ? 'ios' : 'other',
     app: Application.nativeApplicationVersion ?? ''
   }
-}
-
-// The hosts first, which win when near; a bridge, which reaches the computer from anywhere, after.
-function urls(computer: Pick<Computer, 'hosts' | 'port' | 'bridges'>): string[] {
-  return [...computer.hosts.map((host) => `ws://${host.includes(':') && !host.startsWith('[') ? `[${host}]` : host}:${computer.port}/`), ...computer.bridges]
 }
 
 export function computerOf(state: State = useSession.getState()): Computer | null {
@@ -369,9 +389,53 @@ async function updateComputers(change: (computers: Computer[]) => Computer[]): P
   await computerWrites
 }
 
+// A reinstall takes the key files with it while the computers still remember which key they used.
+// With one key back on the phone, that key is the only one they could mean: select it so a connect
+// from the list works without opening the SSH settings first. Several keys stay a user's choice.
+async function repairMissingSshKeys(): Promise<void> {
+  if (!sshAvailable) return
+  let ids: Set<string>
+  try {
+    const keys = await listSshKeys()
+    if (keys.length !== 1) return
+    ids = new Set(keys.map((key) => key.id))
+  } catch {
+    return
+  }
+  const id = [...ids][0]!
+  const computers = useSession.getState().computers
+  const repaired = computers.map((computer) => {
+    const ssh = computer.ssh
+    if (!ssh) return computer
+    const repair = (endpoint: SshEndpoint): SshEndpoint =>
+      endpoint.auth.kind === 'key' && !ids.has(endpoint.auth.keyId)
+        ? { ...endpoint, auth: { kind: 'key', keyId: id } }
+        : endpoint
+    const endpoint = repair(ssh.endpoint)
+    const jump = ssh.jump ? repair(ssh.jump) : undefined
+    return endpoint === ssh.endpoint && jump === ssh.jump
+      ? computer
+      : { ...computer, ssh: { ...ssh, endpoint, ...(jump ? { jump } : {}) } }
+  })
+  if (repaired.every((computer, index) => computer === computers[index])) return
+  await updateComputers(() => repaired).catch(() => {})
+}
+
+export async function setSshConfig(computerKey: string, ssh: SshConfig | undefined): Promise<void> {
+  await updateComputers((computers) => computers.map((each) => each.key === computerKey ? { ...each, ssh } : each))
+}
+
+// Passwords the user did not save, kept only while the app runs.
+export function setSshPasswords(computerKey: string, passwords: { endpoint?: string; jump?: string }): void {
+  if (!passwords.endpoint && !passwords.jump) sshPasswords.delete(computerKey)
+  else sshPasswords.set(computerKey, passwords)
+}
+
 export async function boot(): Promise<void> {
   key = await phoneKey()
   const [computers, settings] = await Promise.all([loadComputers(), loadSettings()])
+  // Before ready, so the first screen draws in the picked look.
+  applyLook(paletteOf(settings.palette), appearanceOf(settings.appearance))
   useSession.setState({ computers, settings, locked: settings.lock, ready: true })
   for (const computer of computers) void configureComputerPush(computer).catch(() => {})
   // The system's own network callback, so a lost network pauses the countdown at once even without
@@ -401,20 +465,26 @@ export async function boot(): Promise<void> {
       refreshNetwork()
       resumeLink()
     } else {
+      flushDraftsNow()
       backgroundAt ??= Date.now()
       if (Platform.OS === 'android' && !mayConnect()) suspendLink()
     }
   })
-  const first = computers[0]
+  // Repair a stale key reference before the first connect reads the computers, or that connect
+  // would use the old id, fail as auth (which is not retried) and leave the app offline.
+  await repairMissingSshKeys()
+  const first = useSession.getState().computers[0]
   if (!first) return
   if (first.paused) {
     clearOfflineTimer()
     discardOfflineNotice(first)
+    if (first.paused === 'disconnected') startDraftRestore(first.key)
     useSession.setState({ current: first.key, status: first.paused })
     if (first.paused === 'disconnected') await showCached(first.key, generation)
   } else if (mayConnect()) {
     void connectComputer(first, false)
   } else {
+    startDraftRestore(first.key)
     useSession.setState({ current: first.key })
     applyOfflineSettings()
     void loadOfflineNotice(first)
@@ -432,14 +502,6 @@ export function openComputer(computerKey: string): boolean {
 
 export function unlock(): void {
   useSession.setState({ locked: false })
-}
-
-export async function setConversationList(change: Partial<ConversationListSettings>): Promise<void> {
-  const { current, settings } = useSession.getState()
-  if (!current) return
-  const lists = settings.conversationLists ?? {}
-  await updateSettings({ conversationLists: { ...lists, [current]: { ...DEFAULT_CONVERSATION_LIST, ...lists[current], ...change } } })
-    .catch(() => say(t('settingsSaveFailed')))
 }
 
 export async function setConversationAlerts(enabled: boolean): Promise<void> {
@@ -478,6 +540,12 @@ export async function setOfflineRecovery(enabled: boolean): Promise<void> {
   updateOfflinePush(computer)
   applyOfflineSettings()
   await saving
+}
+
+export async function rememberProjectFilter(computerKey: string | null, tab: ProjectFilterTab, project: string | null): Promise<void> {
+  if (computerKey === null || useSession.getState().current !== computerKey) return
+  await updateComputer(computerKey, (each) => ({ ...each, projectFilters: { ...each.projectFilters, [tab]: project } }))
+    .catch(() => say(t('settingsSaveFailed')))
 }
 
 async function updateComputer(computerKey: string, change: (computer: Computer) => Computer): Promise<void> {
@@ -596,6 +664,16 @@ export async function setLock(lock: boolean): Promise<void> {
   await updateSettings({ lock })
 }
 
+export async function setPalette(palette: PaletteName): Promise<void> {
+  applyLook(palette, appearanceOf(useSession.getState().settings.appearance))
+  await updateSettings({ palette }).catch(() => say(t('settingsSaveFailed')))
+}
+
+export async function setAppearance(appearance: AppearanceChoice): Promise<void> {
+  applyLook(paletteOf(useSession.getState().settings.palette), appearance)
+  await updateSettings({ appearance }).catch(() => say(t('settingsSaveFailed')))
+}
+
 async function updateSettings(change: Partial<Settings>): Promise<void> {
   const settings = { ...useSession.getState().settings, ...change }
   useSession.setState({ settings })
@@ -702,7 +780,7 @@ function scheduleProbe(link: MobileConnection): void {
 }
 
 function resumeLink(): void {
-  if (!mayConnect() || handshake) return
+  if (!mayConnect() || handshake || sshPairing) return
   const state = useSession.getState()
   const computer = computerOf(state)
   if (!computer || computer.paused) return
@@ -740,8 +818,14 @@ function retryLater(computerKey: string): void {
   const owner = generation
   cancelRetry = scheduleLink(() => {
     const computer = computerOf()
-    if (owner === generation && computer?.key === computerKey && !computer.paused && mayConnect()) void connectComputer(computer, false)
+    if (owner === generation && computer?.key === computerKey && !computer.paused && mayConnect() && !sshPairing) void connectComputer(computer, false)
   }, delay)
+}
+
+function closeTunnel(): void {
+  if (!tunnel) return
+  void closeSshTunnel(tunnel.id).catch(() => {})
+  tunnel = null
 }
 
 function detachLink(): MobileConnection | null {
@@ -751,6 +835,7 @@ function detachLink(): MobileConnection | null {
   probing = null
   handshake?.abort()
   handshake = null
+  closeTunnel()
   const open = connection
   connection = null
   taskNotices.clear()
@@ -789,15 +874,32 @@ export async function disconnect(): Promise<void> {
 }
 
 async function showCached(computerKey: string, owner: number): Promise<void> {
-  const cached = await readCache(computerKey, {
+  const restore = draftRestore
+  const cachePromise = readCache(computerKey, {
     conversation: (raw) => Conversation.safeParse(raw).data ?? null,
     item: (raw) => ChatItem.safeParse(raw).data ?? null
+  }).then((cached) => {
+    if (generation !== owner || useSession.getState().current !== computerKey) return
+    useSession.setState({
+      conversations: Object.fromEntries(cached.conversations.map((conversation) => [conversation.id, conversation])),
+      chats: Object.fromEntries(Object.entries(cached.chats).map(([id, items]) => [id, { items, before: null, truncated: true }]))
+    })
   })
-  if (generation !== owner || useSession.getState().current !== computerKey) return
-  useSession.setState({
-    conversations: Object.fromEntries(cached.conversations.map((conversation) => [conversation.id, conversation])),
-    chats: Object.fromEntries(Object.entries(cached.chats).map(([id, items]) => [id, { items, before: null, truncated: true }]))
-  })
+  const draftsPromise = restore?.computerKey === computerKey ? restore.reading.then((restoredDrafts) => {
+    const currentState = useSession.getState()
+    if (draftRestore !== restore || currentState.current !== computerKey || currentState.status === 'revoked' || forgetting.has(computerKey)) return
+    useSession.setState((state) => {
+      for (const [id, stored] of Object.entries(restoredDrafts)) {
+        if (!draftTouched.has(id) && !(id in state.drafts)) draftTimes.set(id, stored.updatedAt)
+      }
+      return {
+        drafts: mergeRestoredDrafts(state.drafts, restoredDrafts, draftTouched)
+      }
+    })
+    draftRestore = null
+    if (restore.dirty) flushDraftsNow(computerKey)
+  }) : undefined
+  await Promise.all([cachePromise, draftsPromise])
 }
 
 export async function connect(computerKey: string): Promise<void> {
@@ -812,9 +914,43 @@ export async function connect(computerKey: string): Promise<void> {
   await connectComputer({ ...computer, paused: undefined }, true)
 }
 
+function sshNotice(error: unknown): string | null {
+  if (error instanceof SshPairingError) {
+    switch (error.code) {
+      case 'ERR_BACKEND_MISSING': return t('sshHelperMissing')
+      case 'ERR_BACKEND_START': return t('sshHelperStartFailed')
+      case 'ERR_NO_NODE': return t('sshHelperNoNode')
+      case 'ERR_GATEWAY': return t('sshHelperGateway')
+      case 'ERR_PHONE_ACCESS_OFF': return t('sshPhoneAccessOff')
+      case 'ERR_PAIRING_TIMEOUT': return t('sshPairTimeout')
+      case 'ERR_PAIRING_GONE': return t('sshPairGone')
+      case 'ERR_PAIRING_LINK': return t('sshPairBadLink')
+      case 'ERR_HELPER': return t('sshHelperMissing')
+      case 'ERR_CANCELLED': return null
+      default: return t('sshErrorInternal')
+    }
+  }
+  const failure = sshError(error)
+  if (!failure) return null
+  const host = failure.hostKey ? `${failure.hostKey.host}:${failure.hostKey.port}` : ''
+  switch (failure.layer) {
+    case 'host-key':
+      return failure.code === 'ERR_HOST_KEY_CHANGED' ? t('sshHostKeyChangedNotice', { host }) : t('sshHostKeyUnknownNotice', { host })
+    case 'connect': return t('sshErrorConnect')
+    case 'auth': return t('sshErrorAuth')
+    case 'forwarding': return t('sshErrorForwarding')
+    case 'gateway': return t('sshErrorGateway')
+    default: return failure.message
+      ? `${t('sshErrorInternal')}${t('sshErrorDetail', { code: failure.code, message: failure.message })}`
+      : t('sshErrorInternal')
+  }
+}
+
 async function connectComputer(computer: Computer, explicit: boolean): Promise<void> {
   const staticKey = key
-  if (!staticKey || !mayConnect() || forgetting.has(computer.key)) return
+  // An automatic connect pauses while an SSH pairing runs; a tap from the user still goes ahead
+  // and takes the session's generation with it.
+  if (!staticKey || !mayConnect() || forgetting.has(computer.key) || (sshPairing && !explicit)) return
   const computerKey = computer.key
   const switching = useSession.getState().current !== computerKey
   const previous = computerOf()
@@ -832,6 +968,9 @@ async function connectComputer(computer: Computer, explicit: boolean): Promise<v
   handshake = abort
   if (switching || explicit) attempt = 0
   if (switching) {
+    flushDraftsBeforeSwitch()
+    resetDraftTracking()
+    startDraftRestore(computerKey)
     stopBackground()
     clearImages()
     watched.clear()
@@ -847,13 +986,37 @@ async function connectComputer(computer: Computer, explicit: boolean): Promise<v
     if (switching) await showCached(computerKey, owner)
     if (reading) await reading
     if (generation !== owner) return
-    const link = await connectMobile({ urls: urls(computer), mode: 'connect', staticKey, computerKey: base64Url.decode(computerKey), hello: hello(), unsupportedItemText: t('unsupported'), signal: abort.signal, schedule: scheduleLink })
+    const result = await connectWithSsh(computer, {
+      connect: (options) => connectMobile({
+        urls: options.urls,
+        lateUrls: options.lateUrls,
+        mode: 'connect',
+        staticKey,
+        computerKey: base64Url.decode(computerKey),
+        hello: hello(),
+        unsupportedItemText: t('unsupported'),
+        signal: abort.signal,
+        schedule: scheduleLink
+      }),
+      openTunnel: (config) => openSshTunnel(config, sshPasswords.get(computer.key)),
+      closeTunnel: (opened) => { void closeSshTunnel(opened.id).catch(() => {}) },
+      // The tunnel survives a reboot of the server; the backend does not. Starting it once the
+      // gateway is down turns the next retry into a connection rather than another wait.
+      startBackend: async (opened) => {
+        const status = await runSshHelper(opened.id, 'status', undefined, 90_000)
+        // Only a backend that is not running is started: one the user stopped stays stopped.
+        if (helperEvents(status.stdout).some((event) => event.event === 'status' && event.running === true)) return
+        await runSshHelper(opened.id, 'start', undefined, 90_000)
+      }
+    })
     if (generation !== owner) {
-      link.close()
+      result.link.close()
+      if (result.tunnel) void closeSshTunnel(result.tunnel.id).catch(() => {})
       return
     }
+    tunnel = result.tunnel
     handshake = null
-    await connected(link, computer)
+    await connected(result.link, computer)
   } catch (error) {
     if (generation !== owner) return
     handshake = null
@@ -861,9 +1024,14 @@ async function connectComputer(computer: Computer, explicit: boolean): Promise<v
       revoked(computerKey)
       return
     }
+    const failure = sshError(error)
+    const ssh = sshNotice(error)
+    if (ssh) say(ssh)
     useSession.setState({ status: 'offline' })
     markUnreachable()
-    retryLater(computerKey)
+    // A refused login, or a host key the user has to confirm, will not fix itself; changing the
+    // SSH settings reconnects.
+    if (failure?.layer !== 'auth' && failure?.layer !== 'host-key') retryLater(computerKey)
   }
 }
 
@@ -876,6 +1044,8 @@ function revoked(computerKey: string): void {
   stopBackground()
   clearImages()
   dropCache(computerKey)
+  if (useSession.getState().current === computerKey) resetDraftTracking()
+  void enqueueDropDrafts(computerKey)
   forgetPush(computerKey)
   useSession.setState({ status: 'revoked', welcome: null, conversations: {}, routines: null, tasks: {}, chats: {}, providers: [], defaultPermissionMode: null, projectColors: {}, disabledAgents: [], usage: null, agents: null, drafts: {}, deliveries: {} })
   void updateComputers((computers) => computers.map((each) => each.key === computerKey ? { ...each, paused: 'revoked' } : each)).catch(() => {})
@@ -915,12 +1085,18 @@ async function connected(link: MobileConnection, computer: Computer): Promise<vo
     if (connection !== link) return
     updates.deleted(id)
     clearConversationNotices(computer.key, id)
+    let hadDraft = false
     useSession.setState((state) => {
       const { [id]: _gone, ...conversations } = state.conversations
       const { [id]: _chat, ...chats } = state.chats
       const { [id]: _deliveries, ...deliveries } = state.deliveries
-      return { conversations, chats, deliveries }
+      const { [id]: removedDraft, ...drafts } = state.drafts
+      hadDraft = removedDraft !== undefined
+      return { conversations, chats, deliveries, ...(hadDraft ? { drafts } : {}) }
     })
+    draftTimes.delete(id)
+    draftTouched.add(id)
+    if (hadDraft) saveDraftsSoon(true)
     saveCacheSoon()
   })
   link.on('conversations.chatItems', ({ conversationId, items, replaceStage }) => {
@@ -1017,7 +1193,7 @@ async function connected(link: MobileConnection, computer: Computer): Promise<vo
     retryLater(computer.key)
   })
   useSession.setState({
-    status: 'online', welcome, defaultPermissionMode: hasDefaultMode ? undefined : null,
+    status: 'online', welcome, listsReady: false, defaultPermissionMode: hasDefaultMode ? undefined : null,
     disabledAgents: hasDisabledAgents ? undefined : [],
     ...(!hasProjectColors ? { projectColors: {} } : {}),
     ...(!welcome.features.includes('mobile-routines') ? { routines: null } : {})
@@ -1100,6 +1276,7 @@ export async function refresh(): Promise<void> {
   const link = connection
   if (!link) return
   const id = ++refreshId
+  useSession.setState({ listsReady: false })
   const merge = conversationUpdates.snapshot()
   try {
     const hasDefaultMode = link.welcome.features.includes('default-permission-mode')
@@ -1138,7 +1315,7 @@ export async function refresh(): Promise<void> {
     const tasks = await link.call('tasks.list', {})
     if (connection !== link || id !== refreshId) return
     const byId = mergeTasks(tasks)
-    useSession.setState({ tasks: byId })
+    useSession.setState({ tasks: byId, listsReady: true })
     for (const task of Object.values(byId)) showTaskNotices(task)
     await Promise.all([...watched.keys()].map((id) => loadChat(id)))
     saveCacheSoon()
@@ -1291,7 +1468,39 @@ export function agentWork(id: string): Promise<AgentWork | null> {
   return call('agentProfiles.work', { id })
 }
 
-// Its home conversation: the one it has; the computer makes one, never a phone.
+// A conversation's to-dos while its chat is open: the list as read, then each change the computer
+// sends. Subscribed before the read, so a change that overtakes it wins. A list that cannot be read
+// is no list: the chat is what the page is for, so nothing is said.
+export function watchTodos(id: string, receive: (groups: TodoGroup[]) => void): () => void {
+  const link = connection
+  if (!link || !todosShown(link.welcome.features)) return () => {}
+  let active = true
+  let changed = false
+  const off = link.on('todos.changed', ({ conversationId, groups }) => {
+    if (!active || connection !== link || conversationId !== id) return
+    changed = true
+    receive(groups)
+  })
+  void link.call('todos.list', { id }).then((groups) => {
+    if (active && !changed && connection === link) receive(groups)
+  }).catch(() => {})
+  return () => { active = false; off() }
+}
+
+// Ticks one item, or a whole group with no item named; the answer is the list as it now stands,
+// null where the computer refused, which the notice says.
+export function checkTodo(id: string, groupId: string, itemId: string | null, done: boolean): Promise<TodoGroup[] | null> {
+  return call('todos.check', { id, groupId, done, ...(itemId !== null ? { itemId } : {}) })
+}
+
+// Stops one piece of the conversation's background work, apart from the turn; true once the
+// computer has passed it on. The work itself reports stopped in the chat.
+export async function stopBackgroundWork(id: string, itemId: string): Promise<boolean> {
+  return (await call('conversations.stopBackground', { id, itemId })) !== null
+}
+
+// Its home conversation: the one it has, or one the computer opens now. An older computer makes
+// none for a phone and says so in the notice.
 export async function openAgentHome(id: string): Promise<void> {
   const route = useNavigation.getState().stack.at(-1)
   const home = await call('agentProfiles.openHome', { id })
@@ -1371,6 +1580,111 @@ function saveCacheSoon(): void {
   }, 1_000)
 }
 
+const DRAFT_SAVE_DELAY_MS = 350
+
+function snapshotStoredDrafts(drafts: Readonly<Record<string, Draft>>): StoredDrafts {
+  const now = Date.now()
+  return Object.fromEntries(Object.entries(drafts).map(([id, draft]) => [id, { ...draft, updatedAt: draftTimes.get(id) ?? now }]))
+}
+
+function cancelPendingDrafts(computerKey?: string): void {
+  if (computerKey && pendingDraftComputer !== computerKey) return
+  if (draftTimer) {
+    clearTimeout(draftTimer)
+    draftTimer = null
+  }
+  pendingDraftComputer = null
+}
+
+function draftEpochOf(computerKey: string): number {
+  return draftEpochs.get(computerKey) ?? 0
+}
+
+function enqueueDraftOp(computerKey: string, op: () => void | Promise<void>): Promise<void> {
+  const next = (draftWrites.get(computerKey) ?? Promise.resolve()).then(op).catch(() => {})
+  draftWrites.set(computerKey, next)
+  void next.then(() => {
+    if (draftWrites.get(computerKey) === next) draftWrites.delete(computerKey)
+  })
+  return next
+}
+
+function enqueueDropDrafts(computerKey: string): Promise<void> {
+  cancelPendingDrafts(computerKey)
+  draftEpochs.set(computerKey, draftEpochOf(computerKey) + 1)
+  return enqueueDraftOp(computerKey, () => dropDrafts(computerKey))
+}
+
+function startDraftRestore(computerKey: string): void {
+  const reading = (draftWrites.get(computerKey) ?? Promise.resolve())
+    .then(() => readDrafts(computerKey)).catch((): StoredDrafts => ({}))
+  draftRestore = { computerKey, reading, dirty: false }
+}
+
+function resetDraftTracking(): void {
+  cancelPendingDrafts()
+  draftTimes.clear()
+  draftTouched.clear()
+  draftRestore = null
+}
+
+function flushDraftsBeforeSwitch(): void {
+  const state = useSession.getState()
+  const restore = draftRestore
+  if (restore?.computerKey === state.current && restore.dirty) {
+    const edits = snapshotStoredDrafts(state.drafts)
+    const touched = new Set(draftTouched)
+    const epoch = draftEpochOf(restore.computerKey)
+    // Queue before switching so returning to this computer reads the merged drafts.
+    void enqueueDraftOp(restore.computerKey, async () => {
+      const stored = await restore.reading
+      if (draftEpochOf(restore.computerKey) !== epoch || forgetting.has(restore.computerKey)) return
+      const untouched = Object.fromEntries(Object.entries(stored).filter(([id]) => !touched.has(id)))
+      await writeDrafts(restore.computerKey, { ...untouched, ...edits })
+    })
+  } else if (pendingDraftComputer && pendingDraftComputer === state.current) {
+    flushDraftsNow(pendingDraftComputer)
+  }
+}
+
+function flushDraftsNow(computerKey?: string | null): void {
+  const target = computerKey ?? pendingDraftComputer ?? useSession.getState().current
+  if (draftTimer) {
+    clearTimeout(draftTimer)
+    draftTimer = null
+  }
+  pendingDraftComputer = null
+  const state = useSession.getState()
+  if (!target || forgetting.has(target) || state.status === 'revoked' || state.current !== target) return
+  if (draftRestore?.computerKey === target) return
+  const stored = snapshotStoredDrafts(state.drafts)
+  const epoch = draftEpochOf(target)
+  void enqueueDraftOp(target, () => {
+    if (draftEpochOf(target) !== epoch || forgetting.has(target)) return
+    return writeDrafts(target, stored)
+  })
+}
+
+function saveDraftsSoon(immediate = false): void {
+  const state = useSession.getState()
+  const current = state.current
+  if (!current || forgetting.has(current) || state.status === 'revoked') return
+  if (draftRestore?.computerKey === current) {
+    draftRestore.dirty = true
+    return
+  }
+  if (immediate) {
+    flushDraftsNow(current)
+    return
+  }
+  pendingDraftComputer = current
+  if (draftTimer) clearTimeout(draftTimer)
+  draftTimer = setTimeout(() => {
+    draftTimer = null
+    flushDraftsNow(current)
+  }, DRAFT_SAVE_DELAY_MS)
+}
+
 type ComposerMethod = 'mobile.draftCompletions' | 'conversations.searchFiles' | 'agentCalls.targets' | 'squadCalls.targets' | 'chatCommands.list'
 
 // Lookups are optional while typing; a disconnected phone can keep editing its draft.
@@ -1418,13 +1732,24 @@ async function call<M extends RpcMethod>(method: M, params: RpcParams<M>): Promi
 
 // A function of the current draft, so an upload finishing after the chat was left still lands.
 export function setDraft(id: string, change: (draft: Draft) => Draft): void {
+  let immediate = false
   useSession.setState((state) => {
-    const next = change(state.drafts[id] ?? EMPTY_DRAFT)
+    const previous = state.drafts[id] ?? EMPTY_DRAFT
+    const next = change(previous)
     const drafts = { ...state.drafts }
-    if (next.text || next.images.length > 0 || (next.files?.length ?? 0) > 0) drafts[id] = next
-    else delete drafts[id]
+    if (draftHasContent(next)) {
+      drafts[id] = next
+      draftTimes.set(id, Date.now())
+      immediate = next.images !== previous.images || next.files !== previous.files
+    } else {
+      delete drafts[id]
+      draftTimes.delete(id)
+      immediate = true
+    }
+    draftTouched.add(id)
     return { drafts }
   })
+  saveDraftsSoon(immediate)
 }
 
 export function setDraftText(id: string, text: string): void {
@@ -1434,9 +1759,11 @@ export function setDraftText(id: string, text: string): void {
 }
 
 // While a turn runs, the message waits its turn (queue); otherwise the agent must be idle.
-export async function send(id: string, text: string, images: readonly string[] = [], queue = false): Promise<boolean> {
+export async function send(id: string, text: string, images: readonly string[] = [], queue = false, references: readonly ChatReference[] = []): Promise<boolean> {
   if (images.length > MAX_CHAT_IMAGES) { say(t('draftImagesFull', { count: MAX_CHAT_IMAGES })); return false }
-  return (await call('conversations.send', { id, text, ref: randomUUID(), ...(images.length ? { images: [...images] } : {}), ...(queue ? { queue: true } : {}) })) !== null
+  return (await call('conversations.send', {
+    id, text, ref: randomUUID(), ...(images.length ? { images: [...images] } : {}), ...(queue ? { queue: true } : {}), ...(references.length ? { references: [...references] } : {})
+  })) !== null
 }
 
 // Keep requests ordered, including starting a stopped conversation, without holding the input.
@@ -1525,6 +1852,9 @@ export function restoreDelivery(id: string, ref: string): void {
     drafts: { ...drafts, [id]: { text: prefix + restoredText, images, ...(files.length ? { files } : {}), ...(references.length ? { references } : {}) } },
     deliveries: { ...deliveries, [id]: pending.filter((each) => each.ref !== ref) }
   })
+  draftTimes.set(id, Date.now())
+  draftTouched.add(id)
+  saveDraftsSoon(true)
 }
 
 export async function synchronizeDelivery(id: string, ref: string): Promise<void> {
@@ -1589,8 +1919,33 @@ export async function archiveConversation(id: string): Promise<boolean> {
   return (await call('conversations.setArchived', { id, archived: true })) !== null
 }
 
+// Taking an archive back, as the list's undo does.
+export async function unarchiveConversation(id: string): Promise<boolean> {
+  return (await call('conversations.setArchived', { id, archived: false })) !== null
+}
+
 export async function deleteConversation(id: string): Promise<boolean> {
-  return (await call('conversations.delete', { id })) !== null
+  const removed = (await call('conversations.delete', { id })) !== null
+  if (removed) {
+    let hadDraft = false
+    useSession.setState((state) => {
+      if (!(id in state.drafts)) return {}
+      hadDraft = true
+      const { [id]: _gone, ...drafts } = state.drafts
+      return { drafts }
+    })
+    draftTimes.delete(id)
+    draftTouched.add(id)
+    if (hadDraft) saveDraftsSoon(true)
+  }
+  return removed
+}
+
+// A free conversation, as the computer's list pins it: the row moves to the pinned section.
+export async function setConversationPinned(id: string, pinned: boolean): Promise<boolean> {
+  const changed = await call('conversations.setPinned', { id, pinned })
+  if (changed) useSession.setState((state) => ({ conversations: { ...state.conversations, [id]: changed } }))
+  return changed !== null
 }
 
 export async function continueChat(id: string): Promise<void> {
@@ -1629,8 +1984,11 @@ function keepTask(task: Task): void {
 }
 
 // A task in recent projects, the first its primary, for the computer's agent to plan or carry out once started.
-export async function createTask(options: { title: string; details: string; repos: readonly string[]; agent: AgentKind; modelProvider?: string | null; model?: string; effort?: string }): Promise<Task | null> {
-  const task = await call('tasks.create', { title: options.title, ...(options.details ? { details: options.details } : {}), repos: [...options.repos], agent: options.agent, launch: { modelProvider: options.modelProvider ?? null, model: options.model ?? null, effort: options.effort ?? null } })
+// permissionMode: the mode it runs in when started; left out, it plans first (task-start.ts).
+export async function createTask(options: { title: string; details: string; repos: readonly string[]; agent: AgentKind; modelProvider?: string | null; model?: string; effort?: string; permissionMode?: ChatPermissionMode; images?: readonly { id: string; name: string }[] }): Promise<Task | null> {
+  const launch = { modelProvider: options.modelProvider ?? null, model: options.model ?? null, effort: options.effort ?? null, ...(options.permissionMode ? { permissionMode: options.permissionMode } : {}) }
+  const images = options.images ?? []
+  const task = await call('tasks.create', { title: options.title, ...(options.details ? { details: options.details } : {}), repos: [...options.repos], agent: options.agent, launch, ...(images.length ? { images: [...images] } : {}) })
   if (task) keepTask(task)
   return task
 }
@@ -1719,20 +2077,41 @@ export async function handOff(id: string, options: {
 
 // A model or effort left out is the agent's own default. allowBypass as from the computer, which
 // still refuses bypass where its settings have it off.
+// files: picked on the phone, put in the conversation's folder once it is made and before it
+// starts. One that cannot be takes the conversation away again, so backing out of the error leaves
+// nothing half made.
 export async function startConversation(options: {
   agent: Conversation['agent']; projectPaths: readonly string[]; worktree: boolean; text: string; images: readonly string[]
-  permissionMode: ChatPermissionMode; model?: string; effort?: string; modelProvider?: string | null
+  files?: readonly { name: string; read: () => Promise<Uint8Array> }[]
+  permissionMode: ChatPermissionMode; model?: string; effort?: string; modelProvider?: string | null; serviceTier?: string
 }): Promise<string | null> {
   if (connection && useSession.getState().defaultPermissionMode === undefined) return null
+  const computer = computerOf()
   const created = await call('conversations.create', {
     agent: options.agent, projectPaths: [...options.projectPaths], deferStart: true, allowBypass: true, permissionMode: options.permissionMode,
     ...(options.modelProvider ? { modelProvider: options.modelProvider } : {}),
-    ...(options.model ? { model: options.model } : {}), ...(options.effort ? { effort: options.effort } : {}), ...(options.worktree ? { worktree: true } : {})
+    ...(options.model ? { model: options.model } : {}), ...(options.effort ? { effort: options.effort } : {}), ...(options.worktree ? { worktree: true } : {}),
+    ...(options.serviceTier ? { serviceTier: options.serviceTier } : {})
   })
   if (!created) return null
+  const uploaded: UploadedFile[] = []
+  for (const file of options.files ?? []) {
+    let done: UploadedFile | null = null
+    try {
+      done = computer ? await uploadFile(await file.read(), file.name, created.id, computer) : null
+    } catch {
+      say(t('filePickFailed'))
+    }
+    if (!done) {
+      await call('conversations.delete', { id: created.id })
+      return null
+    }
+    uploaded.push(done)
+  }
   useSession.setState((state) => ({ conversations: { ...state.conversations, [created.id]: created } }))
   if (!(await call('conversations.continue', { id: created.id }))) return created.id
-  await send(created.id, options.text, options.images)
+  const composed = appendUploadedFiles(options.text, uploaded, options.agent)
+  await send(created.id, composed.text, options.images, false, composed.references)
   return created.id
 }
 
@@ -1881,7 +2260,7 @@ export async function pair(text: string, onCode: (code: string) => void, route: 
   screen?.addEventListener('abort', cancel, { once: true })
   try {
     const link = await connectMobile({
-      urls: urls({ hosts: code.hosts, port: code.port, bridges: code.bridges ?? [] }), mode: 'pair', staticKey: key, computerKey: base64Url.decode(code.key),
+      urls: computerUrls({ hosts: code.hosts, port: code.port, bridges: code.bridges ?? [] }), mode: 'pair', staticKey: key, computerKey: base64Url.decode(code.key),
       pairing: { id: code.pairing, psk: base64Url.decode(code.psk) }, hello: hello(),
       onPairingCode: (value) => { if (pairing === pending) onCode(value) }, unsupportedItemText: t('unsupported'),
       signal: abort.signal, schedule: scheduleLink
@@ -1908,11 +2287,17 @@ export async function pair(text: string, onCode: (code: string) => void, route: 
       key: code.key, name: link.welcome.computer, port: code.port, hosts: code.hosts, bridges: code.bridges ?? [], deviceId: link.welcome.deviceId,
       access: link.welcome.access, pairedAt: Math.max(Date.now(), (replaced?.pairedAt ?? 0) + 1), lastOnlineAt: Date.now(),
       // A new pairing starts with its own choices; no other computer's notice follows it.
-      offlineAlerts: false, offlineRecovery: false
+      offlineAlerts: false, offlineRecovery: false,
+      // How to reach this computer, and the name this phone gave it, do not change with a new
+      // pairing of the same computer.
+      ssh: replaced?.ssh, customName: replaced?.customName
     }
     void updateComputers((computers) => [computer, ...computers.filter((each) => each.key !== code.key)]).catch(() => say(t('settingsSaveFailed')))
     watched.clear()
     opened.length = 0
+    flushDraftsBeforeSwitch()
+    resetDraftTracking()
+    if (replaced?.paused === 'revoked') void enqueueDropDrafts(code.key)
     useSession.setState({ current: code.key, status: 'connecting', welcome: null, conversations: {}, routines: null, tasks: {}, chats: {}, providers: [], defaultPermissionMode: null, projectColors: {}, disabledAgents: [], usage: null, agents: null, drafts: {}, deliveries: {} })
     startBackgroundConnection()
     if (mayConnect()) void connected(link, computer)
@@ -1933,6 +2318,116 @@ export async function pair(text: string, onCode: (code: string) => void, route: 
   }
 }
 
+// Add a computer by SSH: the server helper starts an installed backend, opens a pairing, and
+// confirms it from a detached process while the phone finishes the Noise handshake on the tunnel.
+export type SshPairStep = 'opening' | 'helper' | 'pairing'
+
+export async function pairOverSsh(config: SshConfig, access: 'operate' | 'view', passwords: { endpoint?: string; jump?: string } = {}, onStep?: (step: SshPairStep) => void): Promise<void> {
+  const staticKey = key
+  if (!staticKey) throw new SshPairingError('ERR_NO_KEY', 'This phone has no key yet')
+  sshPairing = true
+  const owner = generation
+  const abort = new AbortController()
+  handshake = abort
+  let sshTunnel: SshTunnelInfo | null = null
+  let kept = false
+  try {
+    onStep?.('opening')
+    sshTunnel = await openSshTunnel(config, passwords)
+    if (generation !== owner) throw new SshPairingError('ERR_CANCELLED', 'connection cancelled')
+    onStep?.('helper')
+    const result = await runSshHelper(sshTunnel.id, 'pair', access, 90_000)
+    const events = helperEvents(result.stdout)
+    const uri = pairingUri(events)
+    if (!uri) {
+      const problem = helperFailure(events)
+      if (problem) throw new SshPairingError(problem.code, problem.message)
+      throw new SshPairingError('ERR_HELPER', result.stderr.trim() || 'The phone helper did not return a pairing link')
+    }
+    const code = decodePairingCode(uri)
+    if (!code) throw new SshPairingError('ERR_PAIRING_LINK', 'The pairing link from the server is not valid')
+    onStep?.('pairing')
+    const link = await connectMobile({
+      urls: [tunnelUrl(sshTunnel.localPort)],
+      mode: 'pair',
+      staticKey,
+      computerKey: base64Url.decode(code.key),
+      pairing: { id: code.pairing, psk: base64Url.decode(code.psk) },
+      hello: hello(),
+      unsupportedItemText: t('unsupported'),
+      signal: abort.signal,
+      schedule: scheduleLink
+    })
+    if (generation !== owner) {
+      link.close()
+      throw new SshPairingError('ERR_CANCELLED', 'connection cancelled')
+    }
+    // Paired: from here the link is this session's, and a slow refresh must not hold the flag.
+    sshPairing = false
+    handshake = null
+    clearConversationNotices()
+    const previous = computerOf()
+    if (previous && previous.key !== code.key) {
+      const pairing = offlinePairing(previous)
+      computerNotices.clear(pairing)
+      offline.suspend(pairing)
+    }
+    const replaced = useSession.getState().computers.find((each) => each.key === code.key)
+    if (replaced) discardOfflineNotice(replaced)
+    clearOfflineTimer()
+    closeLink()
+    stopBackground()
+    clearImages()
+    // closeLink above closes the old tunnel; only now does the new one become the current one.
+    tunnel = sshTunnel
+    kept = true
+    const computer: Computer = {
+      key: code.key, name: link.welcome.computer, port: code.port, hosts: code.hosts, bridges: code.bridges ?? [], deviceId: link.welcome.deviceId,
+      access: link.welcome.access, pairedAt: Math.max(Date.now(), (replaced?.pairedAt ?? 0) + 1), lastOnlineAt: Date.now(),
+      offlineAlerts: false, offlineRecovery: false,
+      // Core's pairing link names the port its gateway actually listens on; the name this phone
+      // gave the computer survives a new pairing of the same one.
+      ssh: { ...config, gatewayPort: code.port }, customName: replaced?.customName
+    }
+    // The typed password serves this process's reconnects; when the form asked to save it, the
+    // native store keeps it too. A blank field leaves an already saved password alone.
+    if (config.endpoint.auth.kind === 'password') {
+      if (config.endpoint.auth.save) {
+        if (passwords.endpoint) await saveSshPassword(config.endpoint, passwords.endpoint).catch(() => {})
+      } else {
+        await forgetSshPassword(config.endpoint).catch(() => {})
+      }
+    }
+    if (config.jump?.auth.kind === 'password') {
+      if (config.jump.auth.save) {
+        if (passwords.jump) await saveSshPassword(config.jump, passwords.jump).catch(() => {})
+      } else {
+        await forgetSshPassword(config.jump).catch(() => {})
+      }
+    }
+    setSshPasswords(code.key, { endpoint: passwords.endpoint || undefined, jump: passwords.jump || undefined })
+    void updateComputers((computers) => [computer, ...computers.filter((each) => each.key !== code.key)]).catch(() => say(t('settingsSaveFailed')))
+    watched.clear()
+    opened.length = 0
+    flushDraftsBeforeSwitch()
+    resetDraftTracking()
+    if (replaced?.paused === 'revoked') void enqueueDropDrafts(code.key)
+    useSession.setState({ current: code.key, status: 'connecting', welcome: null, conversations: {}, routines: null, tasks: {}, chats: {}, providers: [], defaultPermissionMode: null, projectColors: {}, usage: null, drafts: {}, deliveries: {} })
+    startBackgroundConnection()
+    if (mayConnect()) void connected(link, computer)
+    else {
+      link.close()
+      useSession.setState({ status: 'offline' })
+    }
+  } catch (error) {
+    if (sshTunnel && !kept) void closeSshTunnel(sshTunnel.id).catch(() => {})
+    handshake = null
+    throw error
+  } finally {
+    sshPairing = false
+  }
+}
+
 async function unregisterPush(link: MobileConnection): Promise<void> {
   if (!link.welcome.features.includes('mobile-push')) return
   let cancelDeadline = () => {}
@@ -1944,11 +2439,40 @@ async function unregisterPush(link: MobileConnection): Promise<void> {
   }
 }
 
-export async function forget(computerKey: string): Promise<void> {
-  if (forgetting.has(computerKey)) return
+// A label only this phone uses: the computer keeps calling itself whatever it does.
+export async function renameComputer(computerKey: string, name: string): Promise<void> {
+  const label = name.trim()
+  if (!label) return
+  await updateComputers((computers) => computers.map((each) => each.key === computerKey ? { ...each, customName: label } : each))
+  const computer = useSession.getState().computers.find((each) => each.key === computerKey)
+  if (computer) void configureComputerPush(computer).catch(() => {})
+}
+
+export async function forget(computerKey: string, options: { revoke?: boolean } = {}): Promise<boolean> {
+  if (forgetting.has(computerKey)) return false
   forgetting.add(computerKey)
   const current = useSession.getState().current === computerKey
   if (pairing?.computer === computerKey) pairing.cancel()
+  const computer = useSession.getState().computers.find((each) => each.key === computerKey)
+  // A phone may remove its own device from the computer before the link goes; the computer closes
+  // this link right after answering, so a missing answer counts as failure.
+  let revoked = true
+  if (options.revoke) {
+    revoked = false
+    const revoking = current ? connection : null
+    if (revoking && computer?.deviceId && revoking.welcome.features.includes('mobile-self-revoke')) {
+      let cancelDeadline = () => {}
+      const deadline = new Promise<boolean>((resolve) => { cancelDeadline = scheduleLink(() => resolve(false), 5_000) })
+      try {
+        revoked = await Promise.race([
+          revoking.call('mobile.revoke', { deviceId: computer.deviceId }).then(() => true, () => false),
+          deadline
+        ])
+      } finally {
+        cancelDeadline()
+      }
+    }
+  }
   // Keep the old transport only long enough to unregister on the computer.
   const link = current ? detachLink() : null
   const closed = link ? unregisterPush(link).finally(() => link.close()) : undefined
@@ -1956,20 +2480,27 @@ export async function forget(computerKey: string): Promise<void> {
   void closed?.catch(() => {})
   try {
     clearConversationNotices(computerKey)
-    const computer = useSession.getState().computers.find((each) => each.key === computerKey)
     if (computer) discardOfflineNotice(computer)
     if (current) {
       clearOfflineTimer()
       stopBackground()
       clearImages()
+      resetDraftTracking()
       useSession.setState({ current: null, status: 'idle', welcome: null, conversations: {}, routines: null, tasks: {}, chats: {}, providers: [], defaultPermissionMode: null, projectColors: {}, disabledAgents: [], usage: null, agents: null, drafts: {}, deliveries: {} })
     }
+    sshPasswords.delete(computerKey)
     const saved = updateComputers((computers) => computers.filter((each) => each.key !== computerKey))
+    let dropped: Promise<void> | undefined
     try {
       forgetPush(computerKey)
       dropCache(computerKey)
+      dropped = enqueueDropDrafts(computerKey)
     } finally {
-      await saved
+      try {
+        await dropped
+      } finally {
+        await saved
+      }
     }
   } finally {
     try {
@@ -1978,6 +2509,7 @@ export async function forget(computerKey: string): Promise<void> {
       forgetting.delete(computerKey)
     }
   }
+  return revoked
 }
 
 export function dismissNotice(): void {

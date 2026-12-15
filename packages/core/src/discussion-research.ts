@@ -1,4 +1,5 @@
-import { researchRound, type Discussion, type DiscussionMember, type DiscussionPost } from '@antumi/protocol'
+import { memberLetter, researchRound, type Discussion, type DiscussionPost } from '@antumi/protocol'
+import { speakerName } from './discussion-prompt'
 
 // What research does next once nothing is out, decided from what its posts say.
 export type ResearchNext =
@@ -6,14 +7,33 @@ export type ResearchNext =
   | { kind: 'pause'; notice: string }
   | { kind: 'done' }
 
-type Facts = Pick<Discussion, 'round' | 'chairId' | 'members' | 'step'>
+type Facts = Pick<Discussion, 'round' | 'chairId' | 'members' | 'formerMembers' | 'anonymous' | 'step'>
 type Post = Pick<DiscussionPost, 'round' | 'memberId' | 'stage' | 'state' | 'text'>
 
 const LINE = /^\s*[-*]?\s*(?:\*\*)?([^:：*]+?)(?:\*\*)?\s*[:：]\s*(.+)$/
 
-// The parts the chair gave out, by member: lines under its 「分工」 heading as 「- 名字：要查的事」.
-// A name matches a member's, ignoring case; a part for no one, or for the chair, is left out.
-export function researchAssignments(text: string, members: readonly Pick<DiscussionMember, 'id' | 'name'>[], chairId: string): Map<string, string> {
+// The members the chair can give parts to, by the letter and name its prompt listed them under.
+export function listedResearchers(discussion: Pick<Discussion, 'members' | 'formerMembers' | 'anonymous' | 'chairId'>): Listed[] {
+  return discussion.members.filter((member) => member.id !== discussion.chairId)
+    .map((member) => ({ id: member.id, letter: memberLetter(discussion, member.id) ?? '', name: speakerName(discussion, member.id) }))
+}
+
+type Listed = { id: string; letter: string; name: string }
+
+// A part goes to a member by its letter, as the prompt asks: 「A」, 「成员 A」, or the letter with
+// its listing copied after it. A chair writing the name instead is still understood, agent in
+// brackets or not.
+function addressed(written: string, members: readonly Listed[]): Listed | undefined {
+  const said = written.trim().toLowerCase()
+  const byName = (each: Listed) => said === each.name.toLowerCase()
+  const letter = /^(?:成员\s*)?([a-z])(?:[\s（(·｜|].*)?$/.exec(said)?.[1]
+  const bracketed = (each: Listed) => said.startsWith(each.name.toLowerCase()) && /^\s*[（(][^（()）]*[)）]$/.test(said.slice(each.name.length))
+  return members.find(byName) ?? members.find((each) => each.letter.toLowerCase() === letter) ?? members.find(bracketed)
+}
+
+// The parts the chair gave out, by member: lines under its 「分工」 heading as 「- A：要查的事」.
+// A part for no one listed is left out.
+export function researchAssignments(text: string, members: readonly Listed[]): Map<string, string> {
   const lines = text.split(/\r?\n/)
   const start = lines.findIndex((line) => /^\s*#*\s*\**\s*分工\s*[:：]?\s*\**\s*$/.test(line))
   const found = new Map<string, string>()
@@ -21,15 +41,16 @@ export function researchAssignments(text: string, members: readonly Pick<Discuss
     if (/^\s*#/.test(line) && found.size > 0) break
     const match = LINE.exec(line)
     if (!match) continue
-    const member = members.find((each) => each.id !== chairId && each.name.toLowerCase() === match[1]!.trim().toLowerCase())
+    const member = addressed(match[1]!, members)
     if (member && !found.has(member.id)) found.set(member.id, match[2]!.trim())
   }
   return found
 }
 
+// A reply to a mention is asked in the same round, with no stage: it is not the step's answer.
 function latest(posts: readonly Post[], round: number): Map<string, Post> {
   const found = new Map<string, Post>()
-  for (const post of posts) if (post.round === round && post.memberId) found.set(post.memberId, post)
+  for (const post of posts) if (post.round === round && post.memberId && post.stage) found.set(post.memberId, post)
   return found
 }
 
@@ -46,7 +67,7 @@ export function nextResearchStep(discussion: Facts, posts: readonly Post[], retr
   if (stage === 'split') {
     const split = answers.get(chair)
     if (split?.state !== 'done') return retry ? { kind: 'ask', round, memberIds: [chair] } : { kind: 'pause', notice: '主持人没能拆好题，调研已暂停；继续时重试。' }
-    const parts = researchAssignments(split.text, discussion.members, chair)
+    const parts = researchAssignments(split.text, listedResearchers(discussion))
     const missing = researchers.filter((member) => !parts.has(member.id))
     if (missing.length > 0) {
       return retry ? { kind: 'ask', round, memberIds: [chair] } : { kind: 'pause', notice: `拆题没有给 ${missing.map((member) => member.name).join('、')} 分配要查的事，调研已暂停；继续时请主持人重新拆题。` }

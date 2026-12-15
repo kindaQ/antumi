@@ -7,7 +7,8 @@ import { conversationDraftKey, openConversationDraft, useCore } from '../core-st
 import { composerDraft, EMPTY_DRAFT, saveComposerDraft } from '../composer-drafts'
 import { useInitialMessages } from '../initial-messages'
 import { resetDismissedPetFailures, useDismissedPetFailures } from '../pet-dismissed-failures'
-import { continueConversation, ConversationContextMenu, copyConversationId, newConversationFrom, sendToNewConversation } from './ConversationActions'
+import { useConfirmDialog } from '../confirm-dialog'
+import { archiveConversation, continueConversation, ConversationContextMenu, deleteConversation, copyConversationId, newConversationFrom, sendToNewConversation } from './ConversationActions'
 import { ConversationDraft } from './ConversationDraft'
 import { ConversationView } from './ConversationView'
 
@@ -349,4 +350,101 @@ describe('send to a new conversation', () => {
     expect(writeText).toHaveBeenCalledWith(source.id)
   })
 
+})
+
+describe('archive a conversation', () => {
+  const terminal = (id: string, conversationId: string, exited: boolean) => ({
+    id, sessionId: `session-${id}`, cwd: '/worktree/app', title: 'pnpm dev', createdAt: 1, conversationId, command: 'pnpm dev', exited, exitCode: null
+  })
+  const live = terminal('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', source.id, false)
+
+  afterEach(() => useConfirmDialog.getState().asking?.answer(false))
+
+  it.each([true, false])('offers to stop its running terminals, stopping them when ticked (%s)', async (tick) => {
+    const { rpc, sent } = connect(['conversation-archive'])
+    useCore.setState({ terminals: [live, terminal('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', source.id, true), terminal('cccccccc-cccc-4ccc-8ccc-cccccccccccc', 'other', false)] })
+    const archiving = archiveConversation(source.id, true)
+    await vi.waitFor(() => expect(useConfirmDialog.getState().asking).not.toBeNull())
+    expect(useConfirmDialog.getState().asking?.options).toEqual([{ label: '同时停止它的 1 个后台终端', checked: true }])
+    useConfirmDialog.getState().asking?.answer(true, [tick])
+    await vi.waitFor(() => expect(sent[0]).toMatchObject({ method: 'conversations.setArchived', params: { id: source.id, archived: true } }))
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[0]?.id, result: { ...source, archivedAt: 2 } }))
+    await archiving
+    expect(sent.slice(1).map(({ method, params }) => ({ method, params }))).toEqual(tick ? [{ method: 'terminals.stop', params: { conversationId: source.id, id: live.id } }] : [])
+  })
+
+  it('offers its members\' running terminals too, as core names the members', async () => {
+    const { rpc, sent } = connect(['conversation-archive', 'conversation-retire-impact'])
+    const member = terminal('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'member', false)
+    useCore.setState({ terminals: [live, member] })
+    const archiving = archiveConversation(source.id, true)
+    await vi.waitFor(() => expect(sent[0]).toMatchObject({ method: 'conversations.retireImpact', params: { ids: [source.id] } }))
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[0]?.id, result: { delegates: ['member'], runningDelegates: 0, dispatched: 0, terminals: 2 } }))
+    await vi.waitFor(() => expect(useConfirmDialog.getState().asking?.options).toEqual([{ label: '同时停止它的 2 个后台终端', checked: true }]))
+    useConfirmDialog.getState().asking?.answer(true)
+    await vi.waitFor(() => expect(sent[1]).toMatchObject({ method: 'conversations.setArchived' }))
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[1]?.id, result: { ...source, archivedAt: 2 } }))
+    await archiving
+    expect(sent.slice(2).map(({ params }) => params)).toEqual([{ conversationId: source.id, id: live.id }, { conversationId: 'member', id: member.id }])
+  })
+
+  it('does not promise to lay a member\'s worktree out again when only members have one', async () => {
+    const { rpc, sent } = connect(['conversation-archive', 'conversation-retire-impact', 'archived-worktrees'])
+    useCore.setState({ terminals: [] })
+    const archiving = archiveConversation(source.id, true)
+    await vi.waitFor(() => expect(sent[0]).toMatchObject({ method: 'conversations.retireImpact' }))
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[0]?.id, result: { delegates: ['member'], runningDelegates: 0, dispatched: 0, terminals: 0 } }))
+    await vi.waitFor(() => expect(sent[1]).toMatchObject({ method: 'worktrees.list', params: { conversationIds: [source.id, 'member'] } }))
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[1]?.id, result: [{
+      path: '/antumi/worktrees/m/app', repo: '/code/app', branch: 'antumi/m', taskId: null, planning: false, changes: 0, unmerged: null, alone: false,
+      inUse: false, locked: false, touchedAt: 0, size: null, conversationId: 'member', agentCall: { id: 'x', parentId: source.id, open: false }
+    }] }))
+    await vi.waitFor(() => expect(useConfirmDialog.getState().asking).not.toBeNull())
+    expect(useConfirmDialog.getState().asking?.message).toBe('归档这条会话？它委派成员的 worktree 已经用不上了，清理后分支和提交都保留，取出归档时不会重新建好。')
+    expect(useConfirmDialog.getState().asking?.options).toEqual([{ label: '同时清理 1 个 worktree（分支和提交都保留）', checked: true }])
+    useConfirmDialog.getState().asking?.answer(false)
+    expect(await archiving).toBeNull()
+  })
+
+  it('says delegations are still running before asking anything, as core would refuse it', async () => {
+    const { rpc, sent } = connect(['conversation-archive', 'conversation-retire-impact'])
+    useCore.setState({ terminals: [live] })
+    const archiving = archiveConversation(source.id, true)
+    await vi.waitFor(() => expect(sent[0]).toMatchObject({ method: 'conversations.retireImpact' }))
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[0]?.id, result: { delegates: ['member'], runningDelegates: 1, dispatched: 0, terminals: 1 } }))
+    expect(await archiving).toBeNull()
+    expect(useConfirmDialog.getState().asking).toBeNull()
+    expect(useCore.getState().error).toBe('还有委派在进行，等它结束或先取消再归档')
+    expect(sent).toHaveLength(1)
+  })
+})
+
+describe('delete a conversation', () => {
+  afterEach(() => useConfirmDialog.getState().asking?.answer(false))
+
+  it('says which members go with it, which of them are stopped, and what keeps running', async () => {
+    const { rpc, sent } = connect(['conversation-retire-impact', 'archived-worktrees'])
+    const deleting = deleteConversation(source)
+    await vi.waitFor(() => expect(sent[0]).toMatchObject({ method: 'conversations.retireImpact', params: { ids: [source.id] } }))
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[0]?.id, result: { delegates: ['m1', 'm2'], runningDelegates: 1, dispatched: 2, terminals: 1 } }))
+    // The members' worktrees are looked up with its own.
+    await vi.waitFor(() => expect(sent[1]).toMatchObject({ method: 'worktrees.list', params: { conversationIds: [source.id, 'm1', 'm2'] } }))
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[1]?.id, result: [] }))
+    await vi.waitFor(() => expect(useConfirmDialog.getState().asking).not.toBeNull())
+    expect(useConfirmDialog.getState().asking?.message).toBe('删除这条会话及其聊天记录？项目目录或 Antumi 托管目录都会保留，不会改动其中的文件。\n\n'
+      + '它委派出去的 2 个会话也会一起删除。\n其中 1 个还在运行，会被停止。\n还在运行的 1 个后台终端会被停止。\n派出的 2 个任务或团队工作会留在看板上继续运行。')
+    useConfirmDialog.getState().asking?.answer(false)
+    expect(await deleting).toBe(false)
+    expect(sent).toHaveLength(2)
+  })
+
+  it('says nothing more when nothing else is touched', async () => {
+    const { rpc, sent } = connect(['conversation-retire-impact'])
+    const deleting = deleteConversation(source)
+    await vi.waitFor(() => expect(sent[0]).toMatchObject({ method: 'conversations.retireImpact' }))
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[0]?.id, result: { delegates: [], runningDelegates: 0, dispatched: 0, terminals: 0 } }))
+    await vi.waitFor(() => expect(useConfirmDialog.getState().asking?.message).toBe('删除这条会话及其聊天记录？项目目录或 Antumi 托管目录都会保留，不会改动其中的文件。'))
+    useConfirmDialog.getState().asking?.answer(false)
+    expect(await deleting).toBe(false)
+  })
 })

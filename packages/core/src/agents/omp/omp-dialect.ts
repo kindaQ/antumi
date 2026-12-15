@@ -78,6 +78,6 @@ export const ompDialect: AcpDialect = {
     const title = command ?? file ?? name
     return { tool: name, title, detail: command ? null : file ? more.join('\n') || null : detail || null, field, allow, deny, ...(allowForSession ? { allowForSession } : {}) }
   },
-  promptError: (detail) => /^No model selected\.|^No API key found for /.test(detail) ? 'omp 还没有可用的模型：在终端运行 omp，用 /login 登录模型服务商，或设置服务商的 API key' : detail,
+  promptError: (detail, { message }) => !detail ? message : /^No model selected\.|^No API key found for /.test(detail) ? 'omp 还没有可用的模型：在终端运行 omp，用 /login 登录模型服务商，或设置服务商的 API key' : detail,
   ownMcpServers: (cwd) => ompMcpServers(cwd)
 }

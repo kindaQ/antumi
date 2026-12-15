@@ -98,7 +98,7 @@ export function ComposerInput({ id, agent, projects, provider, mode, commands = 
   return <>
     {trigger && picks.length > 0 ? <ScrollView keyboardShouldPersistTaps="always" nestedScrollEnabled style={[styles.menu, { backgroundColor: theme.raised }]}>
       {picks.slice(0, 30).map((pick) => <Pressable key={JSON.stringify([pick.kind, pick.name, pick.text, pick.detail])} accessibilityRole="button" style={styles.row} onPress={() => choose(pick)}>
-        <Text style={[type.secondary, { color: theme.text }]} numberOfLines={1}>{kind === 'command' ? '/' : ''}{pick.name}{pick.kind === 'skill' ? ` · ${t('composerSkill')}` : ''}</Text>
+        <Text style={[type.secondary, { color: theme.text }]} numberOfLines={1}>{pick.kind === 'skill' ? pick.text : kind === 'command' ? `/${pick.name}` : pick.name}{pick.kind === 'skill' ? ` · ${t('composerSkill')}` : ''}</Text>
         {pick.detail ? <Text style={[type.caption, { color: theme.textMuted }]} numberOfLines={1}>{pick.detail}</Text> : null}
       </Pressable>)}
     </ScrollView> : null}

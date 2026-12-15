@@ -721,7 +721,7 @@ export class WechatRemoteService {
       await this.startHome(run, current.id, agentId)
       return notice('常驻会话已启动，可以发送消息。')
     }
-    if (current.chatOptions?.permissionMode === 'bypass') return notice('此对话需要在 Antumi 中恢复。')
+    if (['bypass', 'fullAccess', 'danger-full-access'].includes(current.chatOptions?.permissionMode ?? '')) return notice('此对话需要在 Antumi 中恢复。')
     await this.controls.resume(current.id, () => {
       if (!this.isCurrent(run)) throw new Rejection('wechat-binding-unavailable')
       this.requireConversation(current.id)

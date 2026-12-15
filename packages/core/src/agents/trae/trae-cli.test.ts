@@ -36,6 +36,8 @@ describe('TRAE CLI', () => {
     expect(traeInstallation('linux')?.shell).toBe('bash')
     expect(traeInstallation('win32')).toEqual({ agent: 'trae', shell: 'powershell', command: 'irm https://trae.cn/trae-cli/install_v2.ps1 | iex' })
     expect(trae.command({ providerSessionId: null, resume: false, handoffPath: null, extraProjects: [] })).toEqual({ command: 'traecli', args: ['acp', 'serve'] })
+    expect(trae.command({ providerSessionId: null, resume: false, handoffPath: null, extraProjects: [], account: { id: 'b', env: { TRAE_HOME: '/accounts/trae/b' } } }))
+      .toEqual({ command: 'traecli', args: ['acp', 'serve'], env: { TRAE_HOME: '/accounts/trae/b' } })
     expect(trae.session.nativeFork).toBe('none')
   })
 

@@ -11,7 +11,7 @@ export const hermes: AgentDescriptor = {
       auto: { label: "Don't Ask", description: 'File edits auto-allowed for this session; sensitive paths and dangerous commands still ask' }
     },
     environment: {
-      role: 'Runs with `hermes acp` in chat, on the provider credentials configured in Hermes.',
+      role: 'Runs with `hermes acp` in chat, on the provider credentials configured in Hermes, or on the provider picked in Antumi.',
       install: 'Install Hermes Agent: run the install script at the top of github.com/NousResearch/hermes-agent',
       signIn: 'Run `hermes model` in a terminal to configure providers and models',
       outdated: { status: 'Requires Hermes Agent ≥0.23', hint: ', version 0.23 or later' }
@@ -31,9 +31,9 @@ export const hermes: AgentDescriptor = {
   discussionMode: 'ask',
   readOnlyMode: 'ask',
   unattendedModes: ['auto'],
-  capabilities: { keepsOwnMemory: true, readOnly: false, unattended: true, bypass: false, autoMode: true, pathMentions: false, optionsWhileBusy: false, skills: false, userMcp: true, modelProviders: [], accounts: false, turnMetrics: { tps: true } },
+  capabilities: { isolatedHistory: 'agent', keepsOwnMemory: true, readOnly: false, unattended: true, bypass: false, autoMode: true, pathMentions: false, optionsWhileBusy: false, skills: false, userMcp: true, modelProviders: ['openai-chat', 'anthropic'], accounts: false, turnMetrics: { tps: true } },
   environment: {
-    role: '聊天界面以 `hermes acp` 运行它，使用 Hermes 已配置的模型服务商凭证。',
+    role: '聊天界面以 `hermes acp` 运行它；默认使用 Hermes 已配置的模型服务商凭证，在 Antumi 里选了服务商时改用那个。',
     install: '安装 Hermes Agent：见 github.com/NousResearch/hermes-agent 顶部安装脚本',
     signIn: '在终端里运行 hermes model 配置服务商与模型',
     outdated: { status: '需要 Hermes Agent ≥0.23', hint: '，并使用 0.23 以上版本' }

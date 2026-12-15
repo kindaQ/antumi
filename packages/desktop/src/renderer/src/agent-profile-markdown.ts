@@ -1,4 +1,5 @@
-import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
+import { stringify as stringifyYaml } from 'yaml'
+import { splitFrontmatter } from './markdown-frontmatter'
 import {
   AGENT_KINDS,
   AgentKind,
@@ -44,8 +45,6 @@ const WRITE_TOOLS = new Set([
 
 const CORE_WRITE_TOOLS = ['write', 'edit', 'bash'] as const
 const WINDOWS_RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
-const FRONTMATTER_OPEN = /^---[ \t]*$/
-const FRONTMATTER_CLOSE = /^(?:---|\.\.\.)[ \t]*$/
 
 export type AgentProfileMarkdownWarning =
   | { kind: 'truncated'; field: 'name' | 'description' | 'instructions' | 'skills' | 'mcpServers'; limit: number }
@@ -83,48 +82,6 @@ function truncateByGrapheme(value: string, limit: number): { text: string; trunc
     result += segment
   }
   return { text: result.trimEnd(), truncated: true }
-}
-
-function parseFrontmatterYaml(raw: string): unknown {
-  try {
-    return parseYaml(raw, { uniqueKeys: false })
-  } catch {
-    return undefined
-  }
-}
-
-// Claude Code accepts unquoted top-level values that strict YAML rejects, such as the
-// `description: Use this agent when ... Examples: <example>Context: ...` it writes itself.
-function quotePlainTopLevelValues(raw: string): string {
-  return raw.split('\n').map((line) => {
-    const match = /^([A-Za-z_][\w-]*):[ \t]+(.*?)\s*$/.exec(line)
-    const value = match?.[2] ?? ''
-    if (!match || !value || /^["'[{|>&*!#]/.test(value)) return line
-    return `${match[1]}: ${JSON.stringify(value)}`
-  }).join('\n')
-}
-
-// Parses YAML frontmatter if the document starts with an unindented `---` fence and parses to a
-// YAML mapping. Non-YAML text wrapped in Markdown horizontal rules falls back to plain body text.
-function splitFrontmatter(text: string): { fields: Record<string, unknown>; body: string; emptyFence: boolean } {
-  const empty: Record<string, unknown> = Object.create(null)
-  const lines = text.split(/\r?\n/)
-  if (!FRONTMATTER_OPEN.test(lines[0] ?? '')) return { fields: empty, body: text, emptyFence: false }
-  const end = lines.findIndex((line, index) => index > 0 && FRONTMATTER_CLOSE.test(line))
-  if (end < 0) return { fields: empty, body: text, emptyFence: false }
-
-  const rawYaml = lines.slice(1, end).join('\n')
-  const body = lines.slice(end + 1).join('\n')
-  if (!rawYaml.trim()) return { fields: empty, body, emptyFence: true }
-
-  const parsed = parseFrontmatterYaml(rawYaml) ?? parseFrontmatterYaml(quotePlainTopLevelValues(rawYaml))
-  if (!isPlainRecord(parsed)) return { fields: empty, body: text, emptyFence: false }
-
-  const fields: Record<string, unknown> = Object.create(null)
-  for (const [key, value] of Object.entries(parsed)) {
-    fields[key.toLowerCase()] = value
-  }
-  return { fields, body, emptyFence: false }
 }
 
 function stringField(fields: Readonly<Record<string, unknown>>, ...keys: string[]): string | null {
@@ -286,7 +243,7 @@ export function parseAgentProfileMarkdown(text: string, options: ParseAgentProfi
   if (new TextEncoder().encode(text).byteLength > MAX_AGENT_PROFILE_MARKDOWN_BYTES) {
     return { ok: false, error: 'too-large' }
   }
-  const clean = text.replace(/^\uFEFF/, '')
+  const clean = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
   if (!clean.trim()) return { ok: false, error: 'empty' }
 
   const { fields: frontmatter, body, emptyFence } = splitFrontmatter(clean)

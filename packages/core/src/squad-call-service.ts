@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { canDelegate, callerReadOnly, handedOutMode, type DelegationMode, MAX_OPEN_HANDED_OUT, ChatPermissionMode, squadCallOpen, squadMemberOwnMode, squadTeamModes, type AgentKind, type Conversation, type DelegationQuota, type Squad, type SquadCall, type SquadCallTarget, type SquadRun } from '@antumi/protocol'
+import { canDelegate, callerReadOnly, handedOutMode, type DelegationMode, MAX_OPEN_HANDED_OUT, ChatPermissionMode, squadCallOpen, squadCallState, squadMemberOwnMode, squadTeamModes, type AgentKind, type Conversation, type DelegationQuota, type Squad, type SquadCall, type SquadCallTarget, type SquadRun } from '@antumi/protocol'
 import type { AgentProfileService } from './agent-profile-service'
 import { requirePickedMode } from './agent-profile-service'
 import type { ConversationService } from './conversation-service'
@@ -193,7 +193,7 @@ export class SquadCallService {
       name: 'squad', parents: () => [...new Set(this.store.list().filter((call) => squadCallOpen(call) || call.version > call.deliveredVersion).map((call) => call.parentId))],
       pending: (id) => this.store.list(id).filter((call) => call.version > call.deliveredVersion).map((call) => ({
         source: 'squad', key: call.id, version: call.version,
-        body: { kind: 'squad', callId: call.id, name: call.squad.name, state: call.state, result: call.result, error: call.error,
+        body: { kind: 'squad', callId: call.id, name: call.squad.name, state: squadCallState(call), result: call.result, error: call.error,
           taskId: call.taskId, runId: call.runId, version: call.version, outcomes: call.outcomes }
       })),
       acknowledge: (entries) => { for (const entry of entries) { const call = this.store.get(entry.key); if (entry.version > call.deliveredVersion) this.patch(call.id, { deliveredVersion: entry.version }) } },
@@ -233,6 +233,15 @@ export class SquadCallService {
       const task = tasks.get(call.taskId)
       if (!task) { if (call.error !== '团队任务已删除') this.patch(call.id, { state: 'failed', error: '团队任务已删除', version: call.version + 1 }); continue }
       const run = this.squads.runs(task.id)[0]
+      if (task.status === 'done') {
+        // Accepting an existing hand-back needs no second delivery. A manual close after
+        // continuing the team must not send the previous turn's summary or commits again.
+        if (call.state === 'review' && !call.completed) this.patch(call.id, { completed: true })
+        else if (squadCallOpen(call)) this.patch(call.id, {
+          state: 'review', completed: true, result: '用户已将团队任务标为完成。', outcomes: [], error: null, version: call.version + 1
+        })
+        continue
+      }
       if (task.status === 'abandoned') { if (call.state !== 'cancelled') this.patch(call.id, { state: 'cancelled', version: call.version + 1 }); continue }
       if (run) {
         if (run.state === 'running' || run.state === 'paused') this.followParent(call, run)
@@ -291,7 +300,9 @@ export class SquadCallService {
     void this.squads.setPermissionMode(run.id, mode, allowBypass).catch((error: unknown) => console.error('[antumi-core] following the calling conversation\'s mode failed', error))
   }
   private patch(id: string, fields: Partial<SquadCall>): SquadCall {
-    const call = this.described(this.store.patch(id, fields)); this.options.changed(call); return call
+    // Only a hand-back can be accepted: any other state drops the mark.
+    const patch = fields.state && fields.state !== 'review' ? { ...fields, completed: undefined } : fields
+    const call = this.described(this.store.patch(id, patch)); this.options.changed(call); return call
   }
   private serially<T>(action: () => Promise<T>): Promise<T> {
     const next = this.chain.catch(() => {}).then(action); this.chain = next; return next

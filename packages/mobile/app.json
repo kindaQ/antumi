@@ -3,12 +3,12 @@
     "name": "Antumi",
     "slug": "antumi",
     "scheme": "antumi",
-    "version": "0.1.16",
+    "version": "0.2.3",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "android": {
       "package": "app.antumi.mobile",
-      "versionCode": 17,
+      "versionCode": 21,
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.USE_BIOMETRIC"
@@ -30,6 +30,7 @@
       "bundleIdentifier": "app.antumi.mobile",
       "buildNumber": "1",
       "infoPlist": {
+        "CFBundleLocalizations": ["en", "zh-Hans"],
         "NSAppTransportSecurity": {
           "NSAllowsArbitraryLoads": true
         },

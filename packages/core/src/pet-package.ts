@@ -3,7 +3,7 @@ import { lstat, readFile, readdir } from 'node:fs/promises'
 import path from 'node:path'
 import { fromBuffer } from 'yauzl'
 import { z } from 'zod'
-import { PET_FILES, PET_TYPING_FILES, petAssetFiles, PetManifest, CodexPetManifest, CodexPetGrid, PetId, PetVersion, type PetCatalogEntry } from '@antumi/protocol'
+import { PET_FILES, PET_TYPING_FILES, petAssetFiles, PetManifest, CodexPetManifest, CodexPetGrid, PetId, PetVersion, codexSpritesheetFile, type PetCatalogEntry } from '@antumi/protocol'
 import { Rejection } from './rejection'
 
 export const MAX_PET_PACKAGE_BYTES = 4 * 1024 * 1024
@@ -128,10 +128,44 @@ export function resolveCodexThumbnailLayout(width: number, height: number, sprit
   return result.data
 }
 
-// Walk every RIFF chunk: a valid first header alone must not hide animation or truncation.
-export function validateCodexImage(data: Buffer): { width: number; height: number } {
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+function validatePngImage(data: Buffer): { width: number; height: number } {
+  if (data.length < 45 || !data.subarray(0, 8).equals(PNG_SIGNATURE)) throw new Error('Invalid PNG image')
+  let offset = 8, width = 0, height = 0, hasIhdr = false, idatBytes = 0, hasIend = false
+  while (offset < data.length) {
+    if (offset + 12 > data.length) throw new Error('Truncated PNG chunk')
+    const length = data.readUInt32BE(offset)
+    if (length > 0x7fffffff || offset + 12 + length > data.length) throw new Error('Truncated PNG data')
+    const tag = data.toString('ascii', offset + 4, offset + 8), start = offset + 8
+    if (!hasIhdr) {
+      if (tag !== 'IHDR' || length !== 13) throw new Error('Missing PNG IHDR')
+      width = data.readUInt32BE(start); height = data.readUInt32BE(start + 4)
+      if (width < 64 || height < 64 || width > 8192 || height > 8192) throw new Error('Spritesheet dimensions must be 64..8192')
+      hasIhdr = true
+    } else if (tag === 'acTL') {
+      throw new Error('Animated PNG is not supported')
+    } else if (tag === 'IDAT') {
+      idatBytes += length
+    } else if (tag === 'IEND') {
+      if (length !== 0) throw new Error('Invalid PNG IEND')
+      hasIend = true
+      offset = start + length + 4
+      break
+    }
+    offset = start + length + 4
+  }
+  if (!hasIhdr || idatBytes === 0 || !hasIend || offset !== data.length) throw new Error('Invalid PNG image')
+  return { width, height }
+}
+
+// Walk every RIFF/PNG chunk: a valid first header alone must not hide animation or truncation.
+export function validateCodexImage(data: Buffer): { width: number; height: number; format: 'webp' | 'png' } {
   if (data.length > MAX_CODEX_ASSET_BYTES) throw new Rejection('pet-too-large', 'Spritesheet exceeds 8 MiB')
   try {
+    if (data.length >= 8 && data.subarray(0, 8).equals(PNG_SIGNATURE)) {
+      return { ...validatePngImage(data), format: 'png' }
+    }
     const dimensions = webpSize(data)
     if (dimensions.width < 64 || dimensions.height < 64 || dimensions.width > 8192 || dimensions.height > 8192) throw new Error('Spritesheet dimensions must be 64..8192')
     let offset = 12, image = false
@@ -154,31 +188,34 @@ export function validateCodexImage(data: Buffer): { width: number; height: numbe
       offset = start + length + (length % 2)
     }
     if (!image || offset !== data.length) throw new Error('Missing WebP image')
-    return dimensions
+    return { ...dimensions, format: 'webp' }
   } catch (error) {
     if (error instanceof Rejection) throw error
-    throw new Rejection('pet-invalid-image', error instanceof Error ? error.message : 'Invalid WebP')
+    throw new Rejection('pet-invalid-image', error instanceof Error ? error.message : 'Invalid pet image')
   }
 }
 
 export function createCodexPackage(data: Buffer, raw: unknown, fallbackName: string, source: 'codex' | 'local' | 'petdex' = 'local'): PetPackage & { manifest: CodexPetManifest } {
   const parsed = CodexPetJson.safeParse(raw)
   if (!parsed.success) throw new Rejection('pet-invalid-format', 'Invalid pet.json metadata')
-  const meta = parsed.data, { width, height } = validateCodexImage(data), codex = resolveCodexLayout(width, height, meta)
+  const meta = parsed.data, { width, height, format } = validateCodexImage(data), codex = resolveCodexLayout(width, height, meta)
+  const assetName = format === 'png' ? 'spritesheet.png' : 'spritesheet.webp'
   const name = (meta.displayName || meta.name || fallbackName).slice(0, 160), description = (meta.description || name).slice(0, 160)
   const manifest = CodexPetManifest.parse({
     id: normalizePetId(meta.id || fallbackName), version: PetVersion.safeParse(meta.version).success ? meta.version : '1.0.0',
     name: { zh: name, en: name }, description: { zh: description, en: description }, format: 'codex', source, codex, spriteVersion: codex.spriteVersion,
     ...(meta.author !== undefined ? { author: meta.author } : {}), ...(meta.license !== undefined ? { license: meta.license } : {}), ...(meta.kind !== undefined ? { kind: meta.kind } : {}),
-    assets: { 'spritesheet.webp': { size: data.length, sha256: petDigest(data) } }
+    assets: { [assetName]: { size: data.length, sha256: petDigest(data) } }
   })
-  return { manifest, files: new Map([['spritesheet.webp', data]]) }
+  return { manifest, files: new Map([[assetName, data]]) }
 }
 
 export function validateCodexFiles(manifest: CodexPetManifest, files: ReadonlyMap<string, Buffer>): void {
-  const data = files.get('spritesheet.webp'), expected = manifest.assets['spritesheet.webp']
-  if (!data || data.length !== expected.size || petDigest(data) !== expected.sha256) throw new Rejection('pet-invalid-image', 'Spritesheet checksum mismatch')
-  const { width, height } = validateCodexImage(data)
+  const assetName = codexSpritesheetFile(manifest)
+  const data = files.get(assetName), expected = (manifest.assets as Record<string, { size: number; sha256: string }>)[assetName]
+  if (!data || !expected || data.length !== expected.size || petDigest(data) !== expected.sha256) throw new Rejection('pet-invalid-image', 'Spritesheet checksum mismatch')
+  const { width, height, format } = validateCodexImage(data)
+  if ((format === 'png' ? 'spritesheet.png' : 'spritesheet.webp') !== assetName) throw new Rejection('pet-invalid-image', 'Spritesheet format mismatch')
   if (width !== manifest.codex.columns * manifest.codex.frameWidth || height !== manifest.codex.rows * manifest.codex.frameHeight) throw new Rejection('pet-invalid-image', 'Spritesheet grid mismatch')
 }
 
@@ -209,7 +246,7 @@ async function readLocalZip(data: Buffer): Promise<Map<string, Buffer>> {
             if (mode && mode !== 0o100000 && mode !== 0o040000) throw new Error('Links and special files are not allowed')
             total += entry.uncompressedSize; entries++
             if (entries > 256 || total > 24 * 1024 * 1024 || entry.uncompressedSize > MAX_CODEX_ASSET_BYTES || (entry.uncompressedSize > 1024 * 1024 && entry.uncompressedSize > Math.max(1, entry.compressedSize) * 200)) throw new Rejection('pet-too-large', 'ZIP expansion limit exceeded')
-            if (name.endsWith('/') || name.split('/').some((part) => part === '__MACOSX' || part === '.DS_Store' || part.startsWith('._')) || !/\.(json|webp)$/i.test(name)) { zip.readEntry(); return }
+            if (name.endsWith('/') || name.split('/').some((part) => part === '__MACOSX' || part === '.DS_Store' || part.startsWith('._')) || !/\.(json|webp|png)$/i.test(name)) { zip.readEntry(); return }
             if (files.has(name)) throw new Error('Duplicate ZIP entry')
             if (name.endsWith('.json') && entry.uncompressedSize > 64 * 1024) throw new Rejection('pet-too-large', 'Metadata exceeds 64 KiB')
             const contents = await new Promise<Buffer>((done, failed) => zip.openReadStream(entry, (error, stream) => {
@@ -230,27 +267,60 @@ async function readLocalZip(data: Buffer): Promise<Map<string, Buffer>> {
   }
 }
 
+async function readDirectoryFile(filePath: string, maxBytes: number): Promise<Buffer> {
+  const details = await lstat(filePath)
+  if (!details.isFile()) throw new Rejection('pet-invalid-format', 'Only regular resource files are accepted')
+  if (details.size > maxBytes) throw new Rejection('pet-too-large')
+  return readFile(filePath)
+}
+
 export async function readLocalPet(sourcePath: string, source: 'codex' | 'local' = 'local'): Promise<PetPackage> {
   const info = await lstat(sourcePath).catch(() => { throw new Rejection('pet-missing-files', 'Pet source does not exist or cannot be read') })
   let files: Map<string, Buffer>
   const fallbackName = info.isDirectory() ? path.basename(sourcePath) : path.basename(sourcePath, path.extname(sourcePath))
   if (info.isDirectory()) {
-    files = new Map(); let total = 0
-    for (const item of await readdir(sourcePath, { withFileTypes: true })) {
-      if (!/\.(json|webp)$/i.test(item.name)) continue
-      const file = path.join(sourcePath, item.name), details = await lstat(file)
-      if (!details.isFile()) throw new Rejection('pet-invalid-format', 'Only regular resource files are accepted')
-      if (details.size > (item.name.endsWith('.json') ? 64 * 1024 : MAX_CODEX_ASSET_BYTES)) throw new Rejection('pet-too-large')
-      total += details.size
-      if (files.size >= 256 || total > 24 * 1024 * 1024) throw new Rejection('pet-too-large')
-      files.set(item.name, await readFile(file))
+    const entries = new Set(await readdir(sourcePath))
+    if (!entries.has('manifest.json') && !entries.has('pet.json') && !entries.has('spritesheet.webp') && !entries.has('spritesheet.png')) {
+      throw new Rejection('pet-invalid-format', 'No supported pet resources found')
+    }
+    files = new Map()
+    if (entries.has('manifest.json')) {
+      const manifestRaw = await readDirectoryFile(path.join(sourcePath, 'manifest.json'), 64 * 1024)
+      files.set('manifest.json', manifestRaw)
+      let manifest: PetManifest
+      try {
+        manifest = PetManifest.parse(JSON.parse(manifestRaw.toString('utf8')))
+      } catch (error) {
+        throw new Rejection('pet-invalid-format', error instanceof Error ? error.message : 'Unsupported pet format')
+      }
+      for (const name of petAssetFiles(manifest)) {
+        if (!entries.has(name)) throw new Rejection('pet-missing-files', 'Native pet images are missing')
+        files.set(name, await readDirectoryFile(path.join(sourcePath, name), MAX_CODEX_ASSET_BYTES))
+      }
+    } else {
+      if (entries.has('pet.json')) {
+        files.set('pet.json', await readDirectoryFile(path.join(sourcePath, 'pet.json'), 64 * 1024))
+      }
+      let raw: unknown
+      let meta: CodexPetJson
+      try {
+        raw = JSON.parse(files.get('pet.json')?.toString('utf8') ?? '{}')
+        meta = CodexPetJson.parse(raw)
+      } catch (error) {
+        throw new Rejection('pet-invalid-format', error instanceof Error ? error.message : 'Unsupported pet format')
+      }
+      const defaultSheet = !entries.has('spritesheet.webp') && entries.has('spritesheet.png') ? 'spritesheet.png' : 'spritesheet.webp'
+      const name = resourcePath(meta.spritesheetPath ?? defaultSheet)
+      if (name.includes('/') || !/\.(webp|png)$/i.test(name)) throw new Rejection('pet-invalid-format', 'Spritesheet must be a sibling WebP or PNG file')
+      if (!entries.has(name)) throw new Rejection('pet-missing-files', 'Missing spritesheet.webp/png or declared spritesheet')
+      files.set(name, await readDirectoryFile(path.join(sourcePath, name), MAX_CODEX_ASSET_BYTES))
     }
   } else if (info.isFile() && path.extname(sourcePath).toLowerCase() === '.zip') {
     if (info.size > MAX_LOCAL_PET_BYTES) throw new Rejection('pet-too-large')
     files = await readLocalZip(await readFile(sourcePath))
   } else throw new Rejection('pet-invalid-format', 'Choose a pet directory or ZIP')
   try {
-    if (!files.has('manifest.json') && !files.has('pet.json') && !files.has('spritesheet.webp')) throw new Rejection('pet-invalid-format', 'No supported pet resources found')
+    if (!files.has('manifest.json') && !files.has('pet.json') && !files.has('spritesheet.webp') && !files.has('spritesheet.png')) throw new Rejection('pet-invalid-format', 'No supported pet resources found')
     if (files.has('manifest.json')) {
       const manifest = PetManifest.parse(JSON.parse(files.get('manifest.json')?.toString('utf8') ?? 'null'))
       if (petAssetFiles(manifest).some((name) => !files.has(name))) throw new Rejection('pet-missing-files', 'Native pet images are missing')
@@ -258,10 +328,11 @@ export async function readLocalPet(sourcePath: string, source: 'codex' | 'local'
       return { manifest: { ...manifest, source }, files: new Map(petAssetFiles(manifest).map((name) => [name, files.get(name) ?? Buffer.alloc(0)])) }
     }
     const raw = JSON.parse(files.get('pet.json')?.toString('utf8') ?? '{}'), meta = CodexPetJson.parse(raw)
-    const name = resourcePath(meta.spritesheetPath ?? 'spritesheet.webp')
-    if (name.includes('/') || !name.toLowerCase().endsWith('.webp')) throw new Rejection('pet-invalid-format', 'Spritesheet must be a sibling WebP file')
+    const defaultSheet = !files.has('spritesheet.webp') && files.has('spritesheet.png') ? 'spritesheet.png' : 'spritesheet.webp'
+    const name = resourcePath(meta.spritesheetPath ?? defaultSheet)
+    if (name.includes('/') || !/\.(webp|png)$/i.test(name)) throw new Rejection('pet-invalid-format', 'Spritesheet must be a sibling WebP or PNG file')
     const data = files.get(name)
-    if (!data) throw new Rejection('pet-missing-files', 'Missing spritesheet.webp or declared spritesheet')
+    if (!data) throw new Rejection('pet-missing-files', 'Missing spritesheet.webp/png or declared spritesheet')
     return createCodexPackage(data, raw, fallbackName, source)
   } catch (error) {
     if (error instanceof Rejection) throw error

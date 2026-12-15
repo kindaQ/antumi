@@ -97,6 +97,7 @@ if (!address || typeof address === 'string') throw new Error('No fake provider p
 const baseUrl = `http://127.0.0.1:${address.port}/v1`
 const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/KEY|PASSWORD|SECRET|TOKEN|^DSH_|^ANTUMI_/i.test(name)))
 const children = new Set()
+let approveProbe = false
 
 function start(lock = false) {
   const provider = { providerId: 'smoke', endpoint: { wire, baseUrl, anthropic: wire === 'anthropic' ? { baseUrl, auth: 'auth_token', env: {} } : null }, defaultModel: 'test', smallModel: 'test', apiKey: key, headers: {}, models: [{ id: 'test', label: 'Smoke', contextWindow: 32000, maxOutput: 4096, efforts: [] }] }
@@ -114,9 +115,12 @@ function start(lock = false) {
     const pending = waiting.get(frame.id)
     if (pending) { waiting.delete(frame.id); frame.error ? pending.reject(new Error(JSON.stringify(frame.error))) : pending.resolve(frame.result) }
     else if (frame.method === 'session/update') updates.push(frame.params.update)
-    else if (frame.method === '_antumi/plan') void request('session/set_mode', { sessionId: frame.params.sessionId, modeId: 'acceptEdits' }).then(() => write({ id: frame.id, result: { outcome: { outcome: 'accepted' } } }))
+    else if (frame.method === '_antumi/plan') void request('session/set_mode', { sessionId: frame.params.sessionId, modeId: 'workspace-write' }).then(() => write({ id: frame.id, result: { outcome: { outcome: 'accepted' } } }))
     else if (frame.method === '_antumi/question') write({ id: frame.id, result: { outcome: { outcome: 'answered', answers: frame.params.questions.map((question) => ({ questionId: question.id, selectedOptionIds: [question.options[0]?.id ?? 'continue'] })) } } })
-    else if (frame.method === 'session/request_permission') write({ id: frame.id, result: { outcome: { outcome: 'selected', optionId: frame.params.options.find((option) => option.kind === 'reject_once')?.optionId } } })
+    else if (frame.method === 'session/request_permission') {
+      const kind = approveProbe ? 'allow_once' : 'reject_once'
+      write({ id: frame.id, result: { outcome: { outcome: 'selected', optionId: frame.params.options.find((option) => option.kind === kind)?.optionId } } })
+    }
   })
   return {
     request, write, updates,
@@ -127,9 +131,12 @@ function start(lock = false) {
 const absent = async (file) => assert.equal(await access(file).then(() => true, () => false), false)
 async function opened(client, resume) {
   const init = await client.request('initialize', { protocolVersion: 1, clientCapabilities: { fs: {}, terminal: false } })
-  assert.equal(init._meta.antumiDshRuntime, 1)
+  assert.equal(init._meta.antumiDshRuntime, 2)
   assert.equal(init._meta.steering?.supported, true)
   const session = await client.request(resume ? 'session/resume' : 'session/new', { cwd: main, mcpServers: ['antumi', 'probe'].map((name) => ({ name, command: process.execPath, args: [mcp], env: [] })), ...(resume ? { sessionId: resume } : {}) })
+  const modes = session.configOptions.find((option) => option.id === 'antumi.permissionMode')
+  assert.deepEqual(modes.options.map((option) => option.value), resume
+    ? ['read-only'] : ['workspace-write', 'read-only', 'plan', 'danger-full-access'])
   return session.sessionId ?? resume
 }
 async function prompt(client, sessionId, prescribed) {
@@ -143,9 +150,13 @@ const deadline = setTimeout(() => { for (const child of children) child.kill('SI
 try {
   const client = start()
   const session = await opened(client)
-  await client.request('session/set_mode', { sessionId: session, modeId: 'acceptEdits' })
+  await client.request('session/set_mode', { sessionId: session, modeId: 'danger-full-access' })
+  assert(client.updates.some((update) => update.currentModeId === 'danger-full-access'))
+  await client.request('session/set_mode', { sessionId: session, modeId: 'workspace-write' })
+  approveProbe = true
   await prompt(client, session, [{ tool: 'mcp__probe__echo', args: {} }])
-  assert(client.updates.some((update) => update.content?.some((entry) => entry.content?.text?.includes('"keyPresent":false'))))
+  approveProbe = false
+  assert(client.updates.some((update) => Array.isArray(update.content) && update.content.some((entry) => entry.content?.text?.includes('"keyPresent":false'))))
   await prompt(client, session, [{ tool: 'write', args: { file_path: path.join(extra, 'allowed'), content: 'allowed' } }])
   assert.equal(await readFile(path.join(extra, 'allowed'), 'utf8'), 'allowed')
   await prompt(client, session, [{ tool: 'write', args: { file_path: path.join(outside, 'denied'), content: 'denied' } }])
@@ -180,7 +191,7 @@ try {
   await client.stop()
   const restored = start(true)
   await opened(restored, session)
-  await assert.rejects(restored.request('session/set_mode', { sessionId: session, modeId: 'bypass' }))
+  await assert.rejects(restored.request('session/set_mode', { sessionId: session, modeId: 'danger-full-access' }))
   await prompt(restored, session, [{ tool: 'write', args: { file_path: path.join(extra, 'resumed'), content: 'denied' } }])
   await absent(path.join(extra, 'resumed'))
   await restored.stop()

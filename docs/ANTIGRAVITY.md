@@ -114,6 +114,10 @@ Antumi 会根据当前运行时返回的 ACP `configOptions` 动态展示可用�
   - 流式过滤上游 SSE 注释保活行（如 `: PING`），避免 `google-genai-sdk` 报 `invalid stream chunk`。
 - **模型 ID 与权限模式边界**：`agy acp --stdio` 在 `gemini-api-key` 模式下目前只接受其内置的 Gemini 模型 ID（如 `gemini-4-neon`、`gemini-4-carbon`、`gemini-3.8-flash`、`gemini-3.1-pro` 等），且不开放 `auto`（「自动判断」）模式，服务商会话仅提供 `ask` / `acceptEdits` / `plan` / `bypass`。
 
+## 工具预算
+
+Antigravity 给所有 MCP 服务器的工具定义共用一份预算（约 2 万 token），超了会静默丢掉最大的几个工具，Agent 也不会说。Antumi 自己的工具表因此保持精简，管理类工具默认关闭；还接了别的 MCP 服务器、工具不够用时，可以在 设置 → 运行与权限 → 内置工具 关掉用不上的组（终端、Pull Request、内置浏览器等），从下次启动起生效。见 [ARCHITECTURE.md](ARCHITECTURE.md)「Antumi 工具的开关与体积」。
+
 ## 已知边界
 
 - agy 原生 ACP 在等待审批或回答时不能插话；独立 ACP Server 1.4.1 全程不开放插话，可排队或用「打断并发送」。

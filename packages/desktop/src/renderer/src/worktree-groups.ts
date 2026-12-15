@@ -1,4 +1,5 @@
 import { t } from './i18n'
+import { reasonText } from './labels'
 import { checkCleanWorktree, type Conversation, type ManagedWorktree, type Task, type WorktreeCleanBlocker } from '@antumi/protocol'
 
 export type WorktreeRow = { worktree: ManagedWorktree; task: Task | null; conversation: Conversation | null; blocker: WorktreeCleanBlocker | null }
@@ -55,16 +56,21 @@ export function formatBytes(bytes: number): string {
 }
 
 // What stands out about a worktree, in a few words: why it is kept, or how its commits stand.
-export function worktreeState({ worktree }: Pick<WorktreeRow, 'worktree'>): { text: string; warn: boolean } {
-  if (worktree.changes === null) return { text: worktree.repo === null ? t('worktreeGroups.itsRepositoryCannotBeFound') : t('labels.cannotReadItsGitStatus'), warn: true }
-  if (worktree.inUse) return { text: t('worktreeGroups.agentIsStillOpen'), warn: true }
-  if (worktree.changes > 0) return { text: t('worktreeGroups.uncommittedFiles', { value1: worktree.changes }), warn: true }
-  if (worktree.alone) return { text: t('worktreeGroups.hasCommitsThatExistOnlyHere'), warn: true }
-  if (worktree.locked) return { text: t('labels.lockedWithGitWorktreeLock'), warn: true }
-  if (worktree.planning) return { text: t('worktreeGroups.readOnlyPlanningCheckout'), warn: false }
+export function worktreeState({ worktree, blocker }: Pick<WorktreeRow, 'worktree' | 'blocker'>): { text: string; warn: boolean } {
+  const state = (text: string, reason?: WorktreeCleanBlocker) => ({
+    text: blocker && blocker !== reason ? `${reasonText(blocker, blocker)} · ${text}` : text,
+    warn: reason !== undefined
+  })
+  if (worktree.changes === null) return state(worktree.repo === null ? t('worktreeGroups.itsRepositoryCannotBeFound') : t('labels.cannotReadItsGitStatus'), 'worktree-unreadable')
+  if (worktree.inUse) return state(t('worktreeGroups.agentIsStillOpen'), 'worktree-in-use')
+  if (worktree.changes > 0) return state(t('worktreeGroups.uncommittedFiles', { value1: worktree.changes }), 'worktree-dirty')
+  if (worktree.alone) return state(t('worktreeGroups.hasCommitsThatExistOnlyHere'), 'worktree-alone')
+  if (worktree.locked) return state(t('labels.lockedWithGitWorktreeLock'), 'worktree-locked')
+  if (worktree.planning) return state(t('worktreeGroups.readOnlyPlanningCheckout'))
   // Merged on the host, by squash or rebase, its commits still read as unmerged below.
-  if (worktree.pullRequest?.state === 'merged') return { text: t('PullRequest.worktreeMerged', { number: worktree.pullRequest.number }), warn: false }
-  if (!worktree.unmerged) return { text: t('ConversationInspector.noUncommittedChanges'), warn: false }
-  const { count, into } = worktree.unmerged
-  return { text: count > 0 ? t('worktreeGroups.commitsNotMergedInto', { count: count, into: into }) : t('worktreeGroups.mergedInto', { into: into }), warn: false }
+  if (worktree.pullRequest?.state === 'merged') return state(t('PullRequest.worktreeMerged', { number: worktree.pullRequest.number }))
+  if (!worktree.unmerged) return state(t('ConversationInspector.noUncommittedChanges'))
+  const { count, into, matchingCommit } = worktree.unmerged
+  if (matchingCommit) return state(t('worktreeGroups.sameTree', { into, commit: matchingCommit.slice(0, 8) }))
+  return state(count > 0 ? t('worktreeGroups.commitsNotMergedInto', { count, into }) : t('worktreeGroups.mergedInto', { into }))
 }

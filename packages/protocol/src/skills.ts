@@ -2,8 +2,8 @@ import { z } from 'zod'
 import { AgentKind } from './agent'
 import { knowledgeBaseKind, type KnowledgeBase } from './knowledge'
 
-// Agent Skills: folders of SKILL.md that Antumi installs once, from git repositories pinned to a
-// commit, and hands to whichever agent it starts. Names follow the Agent Skills spec: lowercase,
+// Agent Skills: SKILL.md folders installed from Git or a folder on core and pinned to a commit.
+// Antumi hands them to agents at launch. Names follow the Agent Skills spec: lowercase,
 // digits and hyphens, the same as the skill's folder.
 const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/
 export const SkillRepoId = z.string().regex(SLUG)
@@ -26,6 +26,7 @@ export type SkillActivation = z.infer<typeof SkillActivation>
 // previousCommit: where an update came from, for one rollback; null until an update.
 export const SkillRepo = z.object({
   id: SkillRepoId,
+  // An HTTPS repository URL or the absolute path of an imported skill folder on core.
   url: z.string(),
   commit: CommitSha,
   previousCommit: CommitSha.nullable(),

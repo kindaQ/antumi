@@ -43,6 +43,7 @@ describe('agent permissions', () => {
     expect(answersAttended(hermes, null, offered)).toBe(false)
     // An agent with such a mode is simply started in it: in another, even one started without it on offer, the user put it there.
     expect(answersAttended({ ...hermes, agent: 'codex' }, 'acceptEdits', ['ask', 'acceptEdits', 'bypass'])).toBe(false)
+    expect(answersAttended({ ...hermes, agent: 'openclaw' }, 'ask', ['ask'])).toBe(false)
     expect(answersAttended({ ...hermes, agent: 'claude' }, 'auto', ['ask', 'acceptEdits', 'auto'])).toBe(false)
     expect(answersAttended({ ...hermes, permissions: { mode: 'auto' } }, 'auto', offered)).toBe(false)
     expect(answersAttended({ ...hermes, permissions: null }, 'auto', offered)).toBe(false)

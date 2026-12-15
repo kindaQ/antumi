@@ -24,7 +24,7 @@ export const ManagedWorktree = z.object({
   // Uncommitted files, untracked ones included; null when git could not read it.
   changes: z.number().int().nullable(),
   // Commits on it that origin's default branch lacks; null when the repo has no such branch.
-  unmerged: z.object({ count: z.number().int(), into: z.string() }).nullable(),
+  unmerged: z.object({ count: z.number().int(), into: z.string(), matchingCommit: z.string().optional() }).nullable(),
   // Its task's pull request on the host (feature pull-requests): merged by squash, its commits
   // still read as unmerged above. Older cores leave it out.
   pullRequest: z.object({ number: z.number().int(), url: z.string(), state: z.enum(['open', 'merged', 'closed']) }).nullable().optional(),

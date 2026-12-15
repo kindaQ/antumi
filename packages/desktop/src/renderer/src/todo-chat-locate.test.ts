@@ -26,6 +26,27 @@ const reply = (id: string, at: number, text = 'done'): ChatItem => ({
   streaming: false
 })
 
+const stateItem = (at: number): ChatItem => ({
+  id: 'state',
+  stageId: 'stage-1',
+  revision: 5,
+  at,
+  kind: 'state',
+  permissionMode: 'ask',
+  permissionModes: ['ask'],
+  model: null,
+  models: [],
+  effort: null,
+  context: null,
+  todos: [],
+  activity: null,
+  turnUsage: null,
+  queued: null,
+  queue: [],
+  steerable: false,
+  commands: []
+})
+
 const query = (overrides: Partial<TodoLocateQuery> = {}): TodoLocateQuery => ({
   groupId: 'group-1',
   itemId: 'item-1',
@@ -117,5 +138,27 @@ describe('findTodoChatTool', () => {
     const items = [reply('r1', 30_000), laterCall]
     expect(findTodoChatTool(items, query(), false)).toEqual({ kind: 'not-found' })
     expect(findTodoChatTool(items, query({ itemId: null, text: '上线前检查' }), false)).toEqual({ kind: 'not-found' })
+  })
+
+  it('ignores stage state metadata when deciding whether to load older pages', () => {
+    const laterEcho = addCall(
+      'tool-2',
+      250_000,
+      { title: '上线前检查', items: ['后续新增'] },
+      '## 上线前检查（组 id group-1）\n- [ ] 核对回调白名单 · 要用户做（id item-1）\n- [ ] 后续新增 · 要用户做（id item-2）'
+    )
+    // Truncated pages preserve the stage's `state` item whose `at` stays at stage start (1_000),
+    // while visible chat items only begin at 200_000 (after createdAt = 100_000).
+    expect(findTodoChatTool([stateItem(1_000), reply('r2', 200_000), laterEcho], query(), true)).toEqual({
+      kind: 'load-older'
+    })
+    expect(
+      findTodoChatTool([stateItem(1_000), reply('r2', 200_000), laterEcho], query({ itemId: null, text: '上线前检查' }), true)
+    ).toEqual({ kind: 'load-older' })
+    expect(findTodoChatTool([stateItem(1_000), reply('r2', 200_000)], query(), true)).toEqual({
+      kind: 'load-older'
+    })
+    expect(findTodoChatTool([stateItem(1_000)], query(), true)).toEqual({ kind: 'load-older' })
+    expect(findTodoChatTool([stateItem(1_000)], query(), false)).toEqual({ kind: 'not-found' })
   })
 })

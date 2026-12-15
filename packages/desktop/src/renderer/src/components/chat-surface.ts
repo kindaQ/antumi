@@ -32,7 +32,8 @@ export type ChatSurface = {
   sendBlocker: string | null
   handoffPlan?: (item: PlanItem) => void
   // Where a squad's leader planned the task: starts the squad on the plan, the leader leading it.
-  squadStart?: { name: string; start(item: PlanItem): Promise<void> }
+  squadStart?: { id: string; name: string; start(item: PlanItem): Promise<void> }
+  planSaveReason?: 'dependencies' | 'teamUnavailable'
   // Keeps a plan for later, where the chat may only plan; null elsewhere.
   savePlan: ((item: PlanItem) => Promise<void>) | null
   // A word on a plan the chat's owner kept, or null.

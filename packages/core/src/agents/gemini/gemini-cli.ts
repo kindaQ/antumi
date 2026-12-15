@@ -15,6 +15,8 @@ import { checkCliVersion } from '../cli-version-check'
 import { parseJson } from '../../usage-source'
 import type { AgentDetection } from '../agent-adapter'
 import { AcpDriver } from '../acp/acp-driver'
+import { privateDir } from '../../stage-launch'
+import { copyHistorySettings, prepareIsolatedHistoryHome, seedHistorySetting } from '../isolated-history'
 import { geminiDialect } from './gemini-dialect'
 
 const execute = promisify(execFile)
@@ -30,13 +32,13 @@ export async function geminiAuthType(env = process.env, home = os.homedir()): Pr
   return settings?.security?.auth?.selectedType ?? null
 }
 
-export async function geminiAuthEnv(platform = process.platform): Promise<Record<string, string> | null> {
-  const auth = await geminiAuthType()
-  if (auth === 'oauth-personal') return access(path.join(geminiHome(), 'oauth_creds.json')).then(() => ({}), () => null)
+export async function geminiAuthEnv(platform = process.platform, env = process.env): Promise<Record<string, string> | null> {
+  const auth = await geminiAuthType(env)
+  if (auth === 'oauth-personal') return access(path.join(geminiHome(env), 'oauth_creds.json')).then(() => ({}), () => null)
   // Vertex can use ADC outside the CLI folder; only the SDK can validate those credentials.
   if (auth === 'vertex-ai') return {}
 
-  let key = process.env.GEMINI_API_KEY
+  let key = env.GEMINI_API_KEY
   // Finder launches without the exports in ~/.zshrc. Keep the result scoped to Gemini.
   if (!key?.trim() && auth === 'gemini-api-key' && platform === 'darwin') {
     const output = await runLoginShell(process.env.SHELL || '/bin/zsh', ['-i', '-l', '-c', PRINT_API_KEY], os.homedir())
@@ -44,7 +46,7 @@ export async function geminiAuthEnv(platform = process.platform): Promise<Record
     key = fields.length === 3 ? fields[1]?.replace(/\n$/, '') : undefined
   }
   if (key?.trim()) return { GEMINI_API_KEY: key }
-  const googleKey = process.env.GOOGLE_API_KEY
+  const googleKey = env.GOOGLE_API_KEY
   return googleKey?.trim() ? { GOOGLE_API_KEY: googleKey } : null
 }
 
@@ -84,8 +86,20 @@ export async function requireGemini(): Promise<string> {
   return command
 }
 
-export async function geminiCatalog(cwd: string): Promise<ChatCatalog | null> {
-  const env = await geminiAuthEnv()
+export async function geminiSessionEnv(sessionsRoot: string, isolatedHistory = false): Promise<Record<string, string> | null> {
+  if (!isolatedHistory) return geminiAuthEnv()
+  const home = await prepareIsolatedHistoryHome(sessionsRoot, 'gemini')
+  const config = path.join(home, '.gemini')
+  await privateDir(config)
+  const source = geminiHome()
+  await copyHistorySettings(source, config, ['GEMINI.md', 'AGENTS.md'])
+  await seedHistorySetting(path.join(source, 'settings.json'), path.join(config, 'settings.json'))
+  const auth = await geminiAuthEnv(process.platform, { ...process.env, GEMINI_CLI_HOME: home })
+  return auth ? { ...auth, GEMINI_CLI_HOME: home } : null
+}
+
+export async function geminiCatalog(cwd: string, _account?: unknown, isolatedHistory = false): Promise<ChatCatalog | null> {
+  const env = await geminiSessionEnv(cwd, isolatedHistory)
   if (!env) return null
   return probeChatCatalog(new AcpDriver(geminiDialect, 'catalog', { cwd, extraDirs: [], resume: null }), { command: await requireGemini(), args: ['--acp', '--skip-trust'], env }, cwd, undefined, 'gemini')
 }

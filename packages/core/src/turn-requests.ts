@@ -76,3 +76,15 @@ export function finalizeRequestDraft(draft: RequestDraft): ChatModelRequest {
     ...(tpsUnavailable ? { tpsUnavailable } : {})
   }
 }
+
+// Whether a finished request has an observable visible-text stream window but lacks output tokens.
+export function canEnrichRequestOutput(
+  request: ChatModelRequest | undefined
+): request is ChatModelRequest & { firstTextAt: number; streamEndedAt: number; outputTokens: null } {
+  return request !== undefined
+    && request.outputTokens === null
+    && (request.tpsUnavailable === undefined || request.tpsUnavailable === 'no-text-tokens')
+    && request.firstTextAt !== null
+    && request.streamEndedAt !== null
+    && request.streamEndedAt > request.firstTextAt
+}

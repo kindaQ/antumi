@@ -1,114 +1,103 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Text } from 'react-native'
-import { Bot, MessageSquare } from 'lucide-react-native'
-import { conversationAsking, conversationWaiting, conversationWorking, type AgentWork, type Conversation } from '@antumi/protocol'
-import { AgentAvatar, EmptyState, ListGroup, ListRow, Muted, Screen, type AvatarStatus } from '../components/ui'
-import { handedOutKey, handedOutTarget, workEmpty, workGroups, workHandedOutText, workHandedOutWaits, workRunText, workRunWaits } from '../agent-work'
-import { homeOf, listedAgents } from '../handed-out'
-import { ago, strings, t } from '../i18n'
+import { useMemo } from 'react'
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { Bot } from 'lucide-react-native'
+import type { AgentKind, AgentProfile, Conversation } from '@antumi/protocol'
+import { activityText, agentActivity } from '../agent-activity'
+import { profileFace } from '../components/agent-face'
+import { AgentMark } from '../components/agent-mark'
+import { useReadyAgents } from '../components/pickers'
+import { RingedAvatar } from '../components/ringed-avatar'
+import { RoutineRow } from '../components/routine-row'
+import { TabScreen } from '../components/tab-screen'
+import { EmptyState, ListGroup, Muted, RowDivider, SectionLabel, tap } from '../components/ui'
+import { listedAgents } from '../handed-out'
+import { ago, t } from '../i18n'
 import { agentName } from '../labels'
-import { pop, push } from '../navigation'
-import { agentWork, canOperate, openAgentCall, openAgentHome, refresh, useSession } from '../session'
-import { type, useTheme } from '../theme'
+import { push } from '../navigation'
+import { agentsSupported, refresh, useSession } from '../session'
+import { radius, space, type, useTheme } from '../theme'
 
-function statusOf(conversation: Conversation | null): AvatarStatus {
-  if (!conversation) return null
-  return conversationWaiting(conversation) || conversationAsking(conversation) ? 'waiting' : conversationWorking(conversation) ? 'running' : null
-}
-
-// The computer's saved agents, each a way to its home conversation and what it has on its hands.
-// Setting them up stays on the computer.
+// The 智能体 tab: the computer's saved agents with what each is doing, its routines, and the agents
+// ready to start a one-off conversation with. Setting agents up stays on the computer.
 export function AgentsScreen() {
   const agents = useSession((s) => s.agents)
   const conversations = useSession((s) => s.conversations)
+  const routines = useSession((s) => s.routines)
   const online = useSession((s) => s.status === 'online')
+  const operates = useSession((s) => s.status === 'online' && s.welcome?.access === 'operate')
+  // A computer too old to list its agents says so once it has said hello.
+  const unsupported = useSession((s) => s.welcome !== null && !agentsSupported(s))
   const listed = useMemo(() => listedAgents(agents ?? []), [agents])
+  const list = useMemo(() => Object.values(conversations), [conversations])
+  const ready = useReadyAgents().agents
   return (
-    <Screen large title={t('agents')} onBack={() => pop()} onRefresh={online ? refresh : undefined}>
-      {agents === null ? <Muted>{t('loadingAgents')}</Muted> : listed.length === 0 ? <EmptyState icon={Bot} title={t('noSavedAgents')} /> : (
-        <ListGroup>
-          {listed.map((profile) => (
-            <ListRow key={profile.id} leading={<AgentAvatar agent={profile.agent} status={statusOf(homeOf(profile, conversations))} />}
-              title={profile.name} subtitle={profile.description?.trim() || agentName(profile.agent)} onPress={() => push({ name: 'agent', id: profile.id })} />
-          ))}
-        </ListGroup>
+    <TabScreen title={t('tabAgents')} note={listed.length > 0 ? t('agentsNote', { count: listed.length }) : undefined} onRefresh={online ? refresh : undefined}>
+      {unsupported ? <Muted>{t('agentsUnsupported')}</Muted> : agents === null ? <Muted>{t('loadingAgents')}</Muted> : listed.length === 0 ? <EmptyState icon={Bot} title={t('noSavedAgents')} /> : (
+        <ListGroup>{listed.map((profile) => <AgentRow key={profile.id} profile={profile} conversations={list} />)}</ListGroup>
       )}
-    </Screen>
+      {routines && routines.length > 0 ? (
+        <ListGroup title={t('routines')} count={routines.length}>{routines.map((routine) => <RoutineRow key={routine.id} routine={routine} />)}</ListGroup>
+      ) : null}
+      {operates && ready && ready.length > 0 ? <DirectAgents agents={ready} /> : null}
+    </TabScreen>
   )
 }
 
-// One saved agent: its home conversation, and its work as its page on the computer lists it, read-only.
-export function AgentScreen({ id }: { id: string }) {
+function AgentRow({ profile, conversations }: { profile: AgentProfile; conversations: readonly Conversation[] }) {
   const theme = useTheme()
-  const profile = useSession((s) => s.agents?.find((each) => each.id === id))
-  const conversations = useSession((s) => s.conversations)
-  const tasks = useSession((s) => s.tasks)
-  const online = useSession((s) => s.status === 'online')
-  const members = useSession((s) => handedOutKey(s.conversations))
-  const [work, setWork] = useState<AgentWork | null | undefined>(undefined)
-  const load = useCallback(async () => {
-    setWork(await agentWork(id))
-  }, [id])
-  // Read again as tasks change, as the computer's page does.
-  useEffect(() => {
-    if (!online) return
-    const timer = setTimeout(() => void load(), 300)
-    return () => clearTimeout(timer)
-  }, [online, load, tasks, members])
-  if (!profile) return <Screen title={t('agents')} onBack={() => pop()}><EmptyState icon={Bot} title={t('noSavedAgents')} /></Screen>
-  const home = homeOf(profile, conversations)
-  const groups = work ? workGroups(work) : null
-  const time = (at: number) => <Text style={[type.caption, { color: theme.text3 }]}>{ago(at)}</Text>
+  const activity = useMemo(() => agentActivity(profile.id, conversations), [profile.id, conversations])
+  // With none of its conversations on the phone, it is told by what it is for instead.
+  const line = activity ? activityText(activity) : profile.description.trim() || agentName(profile.agent)
+  const color = activity?.status === 'waiting' ? theme.waiting : activity?.status === 'running' ? theme.running : activity ? theme.text3 : theme.textMuted
   return (
-    <Screen title={profile.name} subtitle={agentName(profile.agent)} onBack={() => pop()} onRefresh={online ? async () => { await refresh(); await load() } : undefined}>
-      <ListGroup title={t('agentHome')}>
-        {home ? <ListRow leading={<AgentAvatar agent={home.agent} status={statusOf(home)} />} title={home.title || profile.name}
-          subtitle={home.chat?.doing?.title ?? null} subtitleTone="running" onPress={() => push({ name: 'chat', id: home.id })} />
-          : profile.homeConversationId && canOperate() && online ? <ListRow leading={<AgentAvatar agent={profile.agent} />} title={profile.name} onPress={() => void openAgentHome(profile.id)} />
-          : <ListRow leading={<MessageSquare size={20} color={theme.textMuted} />} title={t('agentHomeMissing')} />}
-      </ListGroup>
-      {work === null ? <Muted>{t('agentWorkUnavailable')}</Muted> : !groups || !work ? null : workEmpty(work) ? <Muted>{t('agentWorkEmpty')}</Muted> : <>
-        {groups.open.length > 0 ? <ListGroup title={`${t('workTasks')} · ${groups.open.length}`}>
-          {groups.open.map((task) => <ListRow key={task.id} title={task.title} subtitle={task.awaitingInput ? t('workAwaiting') : strings.status[task.status]}
-            subtitleTone={task.awaitingInput || task.status === 'review' ? 'waiting' : task.status === 'running' ? 'running' : 'muted'}
-            trailing={time(task.updatedAt)} onPress={() => push({ name: 'task', id: task.id })} />)}
-        </ListGroup> : null}
-        {groups.threads.length > 0 ? <ListGroup title={`${t('workThreads')} · ${groups.threads.length}`}>
-          {groups.threads.map((thread) => <ListRow key={thread.conversationId} title={thread.title} subtitle={`${thread.asker} · ${thread.place}`}
-            subtitleTone={thread.awaiting ? 'waiting' : thread.working ? 'running' : 'muted'} trailing={time(thread.updatedAt)}
-            onPress={conversations[thread.conversationId] ? () => push({ name: 'chat', id: thread.conversationId }) : undefined} />)}
-        </ListGroup> : null}
-        {groups.calls.length > 0 ? <ListGroup title={`${t('workCalls')} · ${groups.calls.length}`}>
-          {groups.calls.map((call) => <ListRow key={call.id} title={call.instruction}
-            subtitle={[call.parentTitle ? t('workAskedBy', { title: call.parentTitle }) : null, delegationState(call.state)].filter(Boolean).join(' · ')}
-            subtitleTone={call.state === 'awaiting' ? 'waiting' : 'muted'} trailing={time(call.updatedAt)}
-            onPress={online ? () => void openAgentCall({ conversationId: call.conversationId }) : undefined} />)}
-        </ListGroup> : null}
-        {groups.handedOut.length > 0 ? <ListGroup title={`${t('workHandedOut')} · ${groups.handedOut.length}`}>
-          {groups.handedOut.map((item) => {
-            const target = handedOutTarget(item, conversations)
-            return <ListRow key={`${item.kind}:${item.id}`} title={item.title} subtitle={`${workHandedOutText(item.waits)} · ${t('workHandedOutTo', { name: item.name, title: item.parentTitle })}`}
-              subtitleLines={2} subtitleTone={workHandedOutWaits(item) ? 'waiting' : item.waits === 'running' ? 'running' : 'muted'} trailing={time(item.updatedAt)}
-              onPress={!target ? undefined : target.kind === 'task' ? () => push({ name: 'task', id: target.id })
-                : target.kind === 'chat' ? () => push({ name: 'chat', id: target.id }) : online ? () => void openAgentCall({ conversationId: target.id }) : undefined} />
-          })}
-        </ListGroup> : null}
-        {groups.runs.length > 0 ? <ListGroup title={`${t('workRuns')} · ${groups.runs.length}`}>
-          {groups.runs.map((run) => {
-            const chat = run.conversationId && conversations[run.conversationId] ? run.conversationId : null
-            return <ListRow key={run.id} title={run.title} subtitle={workRunText(run)} subtitleTone={workRunWaits(run) ? 'waiting' : 'muted'} trailing={time(run.at)}
-              onPress={chat ? () => push({ name: 'chat', id: chat }) : undefined} />
-          })}
-        </ListGroup> : null}
-        {groups.done.length > 0 ? <ListGroup title={`${t('workDone')} · ${groups.done.length}`}>
-          {groups.done.slice(0, 5).map((task) => <ListRow key={task.id} title={task.title} subtitle={strings.status[task.status]} trailing={time(task.updatedAt)} onPress={() => push({ name: 'task', id: task.id })} />)}
-        </ListGroup> : null}
-      </>}
-    </Screen>
+    <Pressable accessibilityRole="button" accessibilityLabel={`${profile.name} · ${line}`} onPress={() => { tap(); push({ name: 'agent', id: profile.id }) }}
+      style={({ pressed }) => [styles.agent, { backgroundColor: pressed ? theme.press : 'transparent' }]}>
+      <RowDivider inset={AGENT_TEXT_INSET} />
+      <RingedAvatar agent={profile.agent} face={profileFace(profile)} status={activity?.status ?? null} />
+      <View style={styles.main}>
+        <View style={styles.line}>
+          <Text style={[type.rowTitle, styles.fill, { color: theme.text }]} numberOfLines={1}>{profile.name}</Text>
+          {activity ? <Text style={[type.meta, { color: theme.text3 }]}>{ago(activity.at)}</Text> : null}
+        </View>
+        <Text style={[type.rowSub, { color }, activity && activity.status !== 'idle' && styles.strong]} numberOfLines={1}>{line}</Text>
+      </View>
+    </Pressable>
   )
 }
 
-function delegationState(state: string): string {
-  const words: Record<string, string> = strings.delegationProgress
-  return words[state] ?? state
+// The agents the computer has ready, each starting the new-conversation sheet with it picked. Its
+// mark alone: the names run long, and the sheet it opens says which it is.
+function DirectAgents({ agents }: { agents: readonly AgentKind[] }) {
+  const theme = useTheme()
+  return (
+    <View style={styles.direct}>
+      <SectionLabel title={t('directAgents')} right={<Text style={[type.meta, { color: theme.text3 }]}>{t('directAgentsNote')}</Text>} />
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.tilesScroll} contentContainerStyle={styles.tiles}>
+        {agents.map((agent) => (
+          <Pressable key={agent} accessibilityRole="button" accessibilityLabel={`${t('newConversation')} · ${agentName(agent)}`}
+            onPress={() => { tap(); push({ name: 'new', agent }) }}
+            style={({ pressed }) => [styles.tile, { backgroundColor: pressed ? theme.raised : theme.surface }]}>
+            <AgentMark agent={agent} size={24} color={theme.text} />
+          </Pressable>
+        ))}
+      </ScrollView>
+    </View>
+  )
 }
+
+const AVATAR = 40
+const AGENT_TEXT_INSET = 12 + AVATAR + space.md
+const TILE_GAP = space.sm
+const TILE = 56
+
+const styles = StyleSheet.create({
+  fill: { flex: 1 },
+  strong: { fontWeight: '500' },
+  agent: { flexDirection: 'row', alignItems: 'center', gap: space.md, paddingVertical: 10, paddingLeft: 12, paddingRight: 14, minHeight: 64 },
+  main: { flex: 1, minWidth: 0, gap: 2 },
+  line: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
+  direct: { gap: 6 },
+  tilesScroll: { marginHorizontal: -space.inset },
+  tiles: { paddingHorizontal: space.inset, gap: TILE_GAP },
+  tile: { width: TILE, height: TILE, borderRadius: radius.group, alignItems: 'center', justifyContent: 'center' }
+})

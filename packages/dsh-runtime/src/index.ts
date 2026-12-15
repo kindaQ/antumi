@@ -22,7 +22,8 @@ const Frame = z.looseObject({ jsonrpc: z.literal('2.0'), id: z.union([z.string()
 type Frame = z.infer<typeof Frame>
 const Configs = z.looseObject({ configOptions: z.array(z.unknown()).optional(), sessionId: z.string().optional() })
 const Answer = z.object({ outcome: z.object({ outcome: z.string(), answers: z.array(z.object({ questionId: z.string(), selectedOptionIds: z.array(z.string()) })).optional() }) })
-const PRESETS = { ask: 'workspace-write', acceptEdits: 'antumi-auto', plan: 'read-only', readOnly: 'read-only', bypass: 'danger-full-access' } as const
+const otherOptions = (options: unknown[]) => options.filter((option) =>
+  !(option && typeof option === 'object' && 'category' in option && option.category === 'mode'))
 
 export function apply(ctx: Context): void {
   const ready = ctx.get('appReady')
@@ -33,7 +34,7 @@ export function apply(ctx: Context): void {
 
 function start(ctx: Context): void {
   const config = runtimeConfig()
-  const available = modes(config)
+  const available = () => modes(config, ctx.permissionPresets.names.includes('auto'))
   let mode = config.lock ?? config.mode
   let serial = 0
   let sessionId: string | null = null
@@ -56,13 +57,13 @@ function start(ctx: Context): void {
     if (!found) throw new Error('Antumi: session is not ready')
     return found
   }
-  const modeOption = () => ({ id: 'antumi.permissionMode', name: 'Mode', category: 'mode', type: 'select', currentValue: mode, options: available.map((value) => ({ value, name: value })) })
+  const modeOption = () => ({ id: 'antumi.permissionMode', name: 'Mode', category: 'mode', type: 'select', currentValue: mode, options: available().map((value) => ({ value, name: value })) })
   const setMode = (value: unknown) => {
     const next = DshMode.parse(value)
-    if (!available.includes(next)) throw new Error(`Antumi: mode ${next} is unavailable in this stage`)
+    if (!available().includes(next)) throw new Error(`Antumi: mode ${next} is unavailable in this stage`)
     if (prompting && !reviewing) throw new Error('Antumi: wait for the turn to finish before switching mode')
     const current = agent()
-    ctx.permissionPresets.set(current.session, PRESETS[next])
+    ctx.permissionPresets.set(current.session, next === 'plan' ? 'read-only' : next)
     ctx.planMode.set(current, next === 'plan')
     mode = next
     process.env[DSH_MODE_ENV] = mode
@@ -73,7 +74,7 @@ function start(ctx: Context): void {
   ctx.on('tools/pre-execute', async (exec, next) => {
     const refusal = toolRefusal(mode, exec.name, exec.arguments, config)
     if (refusal) return { kind: 'deny', reason: refusal }
-    if (mode === 'ask' && exec.name.startsWith('mcp__') && !config.readTools.includes(exec.name)) return { kind: 'ask', reason: 'Allow this MCP tool?' }
+    if (mode === 'workspace-write' && exec.name.startsWith('mcp__') && !config.readTools.includes(exec.name)) return { kind: 'ask', reason: 'Allow this MCP tool?' }
     return next()
   })
   ctx.on('session/event', (session, event) => {
@@ -126,7 +127,7 @@ function start(ctx: Context): void {
   const catalog = async () => {
     const groups = await Promise.all(ctx.llm.listProviders().map(async (provider) => {
       try {
-        return await Promise.all((await ctx.llm.listModels(provider.id)).map(async (model) => {
+        const models = await Promise.all((await ctx.llm.listModels(provider.id)).map(async (model) => {
           const info = await ctx.llm.resolveModelInfo(provider.id, model.id)
           return {
             value: JSON.stringify([provider.id, model.id]), name: `${provider.name}/${model.name}`,
@@ -136,9 +137,17 @@ function start(ctx: Context): void {
             ] }] : []
           }
         }))
-      } catch { return [] }
+        return { models }
+      } catch (error) {
+        // Upstream errors can include request URLs or credentials.
+        const missingKey = error instanceof Error && /\b(?:no|missing) API key\b/i.test(error.message)
+        return { models: [], failure: `${JSON.stringify(provider.id)} — ${missingKey ? 'No API key' : 'Model lookup failed'}` }
+      }
     }))
-    return { models: groups.flat() }
+    const models = groups.flatMap((group) => group.models)
+    const failures = groups.flatMap((group) => group.failure ? [group.failure] : [])
+    if (!models.length && failures.length) throw new Error(failures.join('\n'))
+    return { models }
   }
 
   async function fromClient(line: string): Promise<void> {
@@ -202,7 +211,7 @@ function start(ctx: Context): void {
     }
     const result = Configs.safeParse(frame.result)
     if (request && sessionId && result.success && result.data.configOptions) {
-      configOptions = result.data.configOptions
+      configOptions = otherOptions(result.data.configOptions)
       frame.result = { ...result.data, configOptions: [...configOptions, modeOption()] }
     }
     if (frame.method === 'session/update' && frame.params) {
@@ -215,7 +224,7 @@ function start(ctx: Context): void {
         frame.params.update = { ...update, name, kind, ...(typeof file === 'string' ? { rawInput: { ...rest, path: file }, locations: [{ path: file }] } : {}) }
       }
       if (update.sessionUpdate === 'config_option_update' && Array.isArray(update.configOptions)) {
-        configOptions = update.configOptions
+        configOptions = otherOptions(update.configOptions)
         frame.params.update = { ...update, configOptions: [...configOptions, modeOption()] }
       }
     }

@@ -171,6 +171,7 @@ export function currentMarkdown(): MarkdownLook {
   return AppStorage.get<MarkdownLook>(MARKDOWN_KEY) ?? { theme: 'default', dark: false, accent: colors.accent, secondary: colors.accent, onAccent: colors.accentText };
 }
 
+// Spacing, radii, bar heights and the type scale, as the Android app's theme.ts has them.
 export class Space {
   static readonly xs: number = 4;
   static readonly sm: number = 8;
@@ -178,12 +179,47 @@ export class Space {
   static readonly lg: number = 16;
   static readonly xl: number = 20;
   static readonly xxl: number = 24;
+  // A page's side margin.
+  static readonly inset: number = 16;
 }
 
+// control: buttons and fields; tile: small tiles and in-row buttons; group: a card of rows;
+// floating: sheets and what floats. sm/md/lg/xl are the older names, kept for the pages not yet
+// moved to the named ones.
 export class Radius {
+  static readonly control: number = 12;
+  static readonly tile: number = 10;
+  static readonly group: number = 16;
+  static readonly floating: number = 24;
+  static readonly pill: number = 999;
   static readonly sm: number = 8;
   static readonly md: number = 12;
-  static readonly lg: number = 18;
+  static readonly lg: number = 16;
   static readonly xl: number = 24;
-  static readonly pill: number = 999;
+}
+
+// Fixed heights the layout around them counts on.
+export class Bars {
+  static readonly nav: number = 52;
+  static readonly tab: number = 56;
+}
+
+export interface TypeStyle {
+  size: number;
+  line: number;
+  // 400 to 700, as fontWeight takes a number.
+  weight: number;
+}
+
+export class Type {
+  static readonly pageTitle: TypeStyle = { size: 24, line: 30, weight: 700 };
+  static readonly navTitle: TypeStyle = { size: 16, line: 22, weight: 600 };
+  static readonly detailTitle: TypeStyle = { size: 20, line: 26, weight: 700 };
+  static readonly rowTitle: TypeStyle = { size: 15, line: 20, weight: 500 };
+  static readonly rowSub: TypeStyle = { size: 13, line: 18, weight: 400 };
+  static readonly meta: TypeStyle = { size: 12, line: 16, weight: 400 };
+  static readonly chatBody: TypeStyle = { size: 16, line: 24, weight: 400 };
+  static readonly sectionLabel: TypeStyle = { size: 12, line: 16, weight: 600 };
+  static readonly badge: TypeStyle = { size: 11, line: 14, weight: 600 };
+  static readonly tabLabel: TypeStyle = { size: 11, line: 14, weight: 500 };
 }

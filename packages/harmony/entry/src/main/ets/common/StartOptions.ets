@@ -1,15 +1,20 @@
 import { Session } from '../session/session';
-import { StartModel, defaultModel, defaultStartMode, startModes } from '../model/start';
-import { ModelProvider, agentTakesProviders, effortName, providerServes } from '../model/usage';
+import { ModeNote, StartModeChoice, StartModel, defaultModel, modeNote, resolveStartMode, startModes } from '../model/start';
+import { ModelProvider, agentTakesProviders, effortName } from '../model/usage';
+import { providerChoiceShown, servingProviders } from '../model/conversation-options';
 import { agentName } from '../model/conversation';
-import { modeName } from '../model/chat-text';
+import { modeDescription, modeName } from '../model/chat-text';
 import { say } from '../model/words';
-import { PALETTE_KEY, Radius, Space, currentColors } from './Theme';
+import { ServiceTierChoice, keptStartTier, serviceTierChoices, serviceTierName } from '../model/service-tier';
+import { PALETTE_KEY, Radius, Space, Type, currentColors } from './Theme';
 import { PaletteColors } from '../model/palettes';
-import { agentMark, colouredMark, hasAgentMark } from './Ui';
+import { agentMark, markTint, hasAgentMark } from './Ui';
+import { ChoiceList, SheetChoice, sheetOptions } from './Sheet';
+import { ListGroup, ListRow } from './ListGroup';
+import { LOCKED_KEY } from '../platform/AppLock';
 
 // What an agent starts with, held by the page that starts it: the provider, model, effort and
-// mode picked, each falling back to the agent's own default.
+// mode picked, each falling back as the Android app's useStartOptions does.
 @Observed
 export class StartPick {
   agent: string | null = null;
@@ -18,7 +23,16 @@ export class StartPick {
   loading: boolean = false;
   model: string | null = null;
   effort: string | null = null;
+  // Codex's speed tier picked here, null for its own default (a new conversation only).
+  serviceTier: string | null = null;
+  // The mode the user picked here, null for none.
   mode: string | null = null;
+  // A handed-off chat's mode, which the new agent takes over in where it offers it.
+  from: string | null = null;
+  // The computer's default mode for a new conversation; null for none, and for a task.
+  defaultMode: string | null = null;
+  nativeModes: boolean = false;
+  nativeDshPresets: boolean = false;
 
   shownModel(): StartModel | null {
     const models = this.models ?? [];
@@ -26,14 +40,21 @@ export class StartPick {
   }
 
   modes(): string[] {
-    return this.agent === null ? [] : startModes(this.agent, this.shownModel());
+    return this.agent === null ? [] : startModes(this.agent, this.shownModel(), this.nativeDshPresets)
+      .filter((mode: string) => this.nativeModes || (mode !== 'dontAsk' && mode !== 'fullAccess'));
   }
 
-  shownMode(preferred: string | null): string {
-    const modes = this.modes();
-    if (this.mode !== null && modes.indexOf(this.mode) >= 0) return this.mode;
-    if (preferred !== null && modes.indexOf(preferred) >= 0) return preferred;
-    return this.agent === null ? 'ask' : defaultStartMode(this.agent, modes);
+  modeChoice(): StartModeChoice {
+    if (this.agent === null) return { mode: 'ask', fallbackFrom: null };
+    return resolveStartMode(this.agent, this.modes(), this.mode, this.from, this.defaultMode, this.loading);
+  }
+
+  shownMode(): string {
+    return this.modeChoice().mode;
+  }
+
+  note(): ModeNote {
+    return this.agent === null ? { text: '', tone: 'muted' } : modeNote(this.agent, this.modeChoice());
   }
 
   efforts(): string[] {
@@ -50,11 +71,24 @@ export class StartPick {
   pickedEffort(): string | null {
     return this.effort !== null && this.efforts().indexOf(this.effort) >= 0 ? this.effort : null;
   }
-}
 
-interface ProviderOption {
-  id: string | null;
-  name: string;
+  // Standard first, then the model's tiers; null where none is offered (see serviceTierChoices).
+  serviceTierChoices(supported: boolean): ServiceTierChoice[] | null {
+    const model = this.shownModel();
+    return this.agent === null ? null : serviceTierChoices(supported, this.agent, this.provider !== null, model === null ? null : model.serviceTiers);
+  }
+
+  pickedServiceTier(): string | null {
+    const model = this.shownModel();
+    return keptStartTier(model === null ? null : model.serviceTiers, this.serviceTier);
+  }
+
+  // A tier the new model does not offer goes with the old one, as on the computer.
+  pickModel(id: string): void {
+    const model = (this.models ?? []).find((each: StartModel) => each.id === id);
+    this.model = id;
+    this.serviceTier = keptStartTier(model === undefined ? null : model.serviceTiers, this.serviceTier);
+  }
 }
 
 // Loads the agent's models for the provider picked; a stale answer for another pick is dropped.
@@ -69,6 +103,135 @@ export async function loadModels(session: Session, pick: StartPick): Promise<voi
   pick.loading = false;
 }
 
+// Whether there is a provider to pick (the Android app's ProviderChoice): the computer takes one, the
+// agent runs on one, and one serves it or one is picked already.
+export function providerShown(session: Session | null, pick: StartPick): boolean {
+  const agent = pick.agent;
+  if (session === null || agent === null || !session.providersSupported() || !agentTakesProviders(agent)) return false;
+  return providerChoiceShown(pick.provider, servingProviders(session.providers, agent));
+}
+
+export function providerName(session: Session | null, pick: StartPick): string {
+  if (pick.provider === null) return say('own_configuration');
+  const agent = pick.agent;
+  const serving = session === null || agent === null ? [] : servingProviders(session.providers, agent);
+  const found = serving.find((provider: ModelProvider) => provider.id === pick.provider);
+  return found !== undefined ? found.name : say('provider_unavailable');
+}
+
+// A new provider has its own models: the picks made on the last one go.
+export function pickProvider(session: Session | null, pick: StartPick, provider: string | null): void {
+  pick.provider = provider;
+  pick.model = null;
+  pick.effort = null;
+  pick.serviceTier = null;
+  pick.models = null;
+  if (session !== null) loadModels(session, pick);
+}
+
+export function modelLabel(pick: StartPick): string {
+  const model = pick.shownModel();
+  return model !== null ? model.label : '…';
+}
+
+export function effortLabel(pick: StartPick): string {
+  const effort = pick.pickedEffort();
+  return effort !== null ? effortName(effort) : say('agent_default');
+}
+
+export function serviceTierLabel(pick: StartPick): string {
+  const tier = pick.pickedServiceTier();
+  const model = pick.shownModel();
+  return tier !== null ? serviceTierName(model === null ? null : model.serviceTiers, tier) : say('follow_default');
+}
+
+// The title of a start option's sheet: provider, mode, model or effort.
+export function startOptionTitle(kind: string): string {
+  if (kind === 'provider') return say('provider');
+  if (kind === 'mode') return say('permission_mode');
+  if (kind === 'model') return say('model');
+  if (kind === 'service_tier') return say('service_tier');
+  return say('effort');
+}
+
+// The choices for one of the start options, in a sheet: provider, mode, model or effort. modes:
+// those offered, where fewer than the agent's (a task that runs straight away offers no planning).
+@Component
+export struct StartOptionSheet {
+  @StorageProp(PALETTE_KEY) colors: PaletteColors = currentColors();
+  @ObjectLink pick: StartPick;
+  session: Session | null = null;
+  @Prop picking: string = '';
+  @Prop modes: string[] = [];
+  onClose: () => void = () => {};
+
+  private choices(): SheetChoice[] {
+    const agent = this.pick.agent ?? '';
+    const out: SheetChoice[] = [];
+    if (this.picking === 'provider') {
+      out.push({ value: '', label: say('own_configuration'), detail: '' });
+      const serving = this.session === null ? [] : servingProviders(this.session.providers, agent);
+      for (const provider of serving) out.push({ value: provider.id, label: provider.name, detail: '' });
+    } else if (this.picking === 'mode') {
+      for (const mode of this.modes.length > 0 ? this.modes : this.pick.modes()) {
+        out.push({ value: mode, label: modeName(agent, mode), detail: modeDescription(agent, mode) ?? '' });
+      }
+    } else if (this.picking === 'model') {
+      for (const model of this.pick.models ?? []) out.push({ value: model.id, label: model.label, detail: model.description ?? '' });
+    } else if (this.picking === 'service_tier') {
+      out.push({ value: '', label: say('follow_default'), detail: '' });
+      for (const tier of this.pick.serviceTierChoices(this.session !== null && this.session.serviceTiersSupported()) ?? []) {
+        out.push({ value: tier.value, label: tier.label, detail: tier.detail });
+      }
+    } else {
+      for (const effort of this.pick.efforts()) out.push({ value: effort, label: effortName(effort), detail: '' });
+    }
+    return out;
+  }
+
+  private current(): string[] {
+    if (this.picking === 'provider') return [this.pick.provider ?? ''];
+    if (this.picking === 'mode') return [this.pick.shownMode()];
+    if (this.picking === 'model') {
+      const model = this.pick.shownModel();
+      return model !== null ? [model.id] : [];
+    }
+    if (this.picking === 'service_tier') return [this.pick.pickedServiceTier() ?? ''];
+    const effort = this.pick.pickedEffort();
+    return effort !== null ? [effort] : [];
+  }
+
+  private choose(value: string): void {
+    if (this.picking === 'provider') pickProvider(this.session, this.pick, value.length > 0 ? value : null);
+    else if (this.picking === 'mode') this.pick.mode = value;
+    else if (this.picking === 'model') this.pick.pickModel(value);
+    else if (this.picking === 'service_tier') this.pick.serviceTier = value.length > 0 ? value : null;
+    else this.pick.effort = value;
+    this.onClose();
+  }
+
+  build() {
+    Scroll() {
+      Column({ space: Space.md }) {
+        ChoiceList({ choices: this.choices(), current: this.current(), detailLines: this.picking === 'mode' ? 3 : 1, onPick: (value: string) => this.choose(value) })
+        if (this.picking === 'provider') {
+          Text($r('app.string.configure_providers_on_computer'))
+            .fontSize(Type.rowSub.size)
+            .lineHeight(Type.rowSub.line)
+            .fontColor(this.colors.textMuted)
+            .width('100%')
+        }
+      }
+      .width('100%')
+      .padding({ left: Space.inset, right: Space.inset, top: Space.xs, bottom: Space.xxl })
+    }
+    .width('100%')
+    .align(Alignment.Top)
+    .scrollBar(BarState.Off)
+    .backgroundColor(this.colors.bg)
+  }
+}
+
 // The agents to choose from, one row of chips; the picked one stands out.
 @Component
 export struct AgentChips {
@@ -81,201 +244,105 @@ export struct AgentChips {
     Scroll() {
       Row({ space: Space.sm }) {
         ForEach(this.agents, (agent: string) => {
-          Row({ space: 6 }) {
+          Row({ space: Space.sm }) {
             if (hasAgentMark(agent)) {
               Image(agentMark(agent))
                 .width(16)
                 .height(16)
                 .objectFit(ImageFit.Contain)
-                .fillColor(colouredMark(agent) ? undefined : (agent === this.picked ? this.colors.accent : this.colors.text))
+                .fillColor(markTint(agent, agent === this.picked ? this.colors.accent : this.colors.text))
                 .draggable(false)
             }
             Text(agentName(agent))
-              .fontSize(14)
-              .fontWeight(FontWeight.Medium)
+              .fontSize(Type.rowSub.size + 1)
+              .fontWeight(600)
               .fontColor(agent === this.picked ? this.colors.accent : this.colors.text)
           }
-            .height(36)
-            .padding({ left: Space.md, right: Space.md })
-            .borderRadius(Radius.pill)
-            .backgroundColor(agent === this.picked ? this.colors.accentSoft : this.colors.raised)
-            .accessibilityGroup(true)
-            .accessibilityText(agentName(agent))
-            .accessibilityDescription(agent === this.picked ? say('current') : '')
-            .onClick(() => this.onPick(agent))
+          .padding({ left: 14, right: 14, top: 9, bottom: 9 })
+          .borderRadius(Radius.pill)
+          .backgroundColor(agent === this.picked ? this.colors.accentSoft : this.colors.surface)
+          .border({ width: 1, color: agent === this.picked ? this.colors.accent : this.colors.border })
+          .accessibilityGroup(true)
+          .accessibilityText(agentName(agent))
+          .accessibilityDescription(agent === this.picked ? say('current') : '')
+          .onClick(() => this.onPick(agent))
         }, (agent: string) => `${agent}:${agent === this.picked}`)
       }
+      .padding({ left: Space.inset, right: Space.inset })
     }
     .scrollable(ScrollDirection.Horizontal)
     .scrollBar(BarState.Off)
     .align(Alignment.Start)
     .width('100%')
+    // Out to the page's edges, so a chip cut off at the right reads as scrollable.
+    .margin({ left: -Space.inset, right: -Space.inset })
   }
 }
 
-// The provider, mode, model and effort rows, each opening its choices in place.
+// The provider, then the mode, model and effort an agent starts in as rows, each opening its
+// choices in a sheet (the Android app's StartOptionsGroup, on the hand-off page).
 @Component
-export struct StartOptionsView {
+export struct StartOptionsGroup {
   @StorageProp(PALETTE_KEY) colors: PaletteColors = currentColors();
+  @StorageProp(LOCKED_KEY) locked: boolean = false;
   @ObjectLink pick: StartPick;
   session: Session | null = null;
-  // The mode a handoff carries over, where the agent offers it.
-  preferredMode: string | null = null;
-  @State choosing: string = '';
+  @State picking: string = '';
 
-  private providers(): ModelProvider[] {
-    const agent = this.pick.agent;
-    if (agent === null || this.session === null) return [];
-    return this.session.providers.filter((provider: ModelProvider) => providerServes(provider, agent));
-  }
-
-  private providerOptions(): ProviderOption[] {
-    const out: ProviderOption[] = [{ id: null, name: say('own_configuration') }];
-    for (const provider of this.providers()) out.push({ id: provider.id, name: provider.name });
-    return out;
-  }
-
-  private showsProvider(): boolean {
-    return this.session !== null && this.session.providersSupported() && this.pick.agent !== null && agentTakesProviders(this.pick.agent);
-  }
-
-  private providerName(): string {
-    if (this.pick.provider === null) return say('own_configuration');
-    const found = this.providers().find((provider: ModelProvider) => provider.id === this.pick.provider);
-    return found !== undefined ? found.name : say('provider_unavailable');
-  }
-
-  private pickProvider(provider: string | null): void {
-    this.pick.provider = provider;
-    this.pick.model = null;
-    this.pick.effort = null;
-    this.pick.models = null;
-    this.choosing = '';
-    if (this.session !== null) loadModels(this.session, this.pick);
-  }
-
-  // What a row shows, read when it draws: a builder's arguments are taken once, so a value passed
-  // in would not follow the models as they load.
-  private shownValue(choosing: string): string {
-    if (choosing === 'provider') return this.providerName();
-    if (this.pick.agent === null) return '';
-    if (choosing === 'mode') return modeName(this.pick.agent, this.pick.shownMode(this.preferredMode));
-    if (choosing === 'model') {
-      const model = this.pick.shownModel();
-      return model !== null ? model.label : '…';
-    }
-    const effort = this.pick.pickedEffort();
-    return effort !== null ? effortName(effort) : say('agent_default');
+  @Builder
+  Choices() {
+    StartOptionSheet({ pick: this.pick, session: this.session, picking: this.picking, onClose: () => {
+      this.picking = '';
+    } })
   }
 
   @Builder
-  OptionRow(title: Resource, choosing: string) {
-    Row({ space: Space.md }) {
-      Text(title)
-        .fontSize(16)
-        .fontColor(this.colors.text)
-      Text(this.shownValue(choosing))
-        .fontSize(14)
-        .fontColor(this.colors.textMuted)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .textAlign(TextAlign.End)
-        .layoutWeight(1)
-      SymbolGlyph($r(this.choosing === choosing ? 'sys.symbol.chevron_down' : 'sys.symbol.chevron_right'))
-        .fontSize(14)
-        .fontColor([this.colors.text3])
-    }
-    .width('100%')
-    .padding({ left: Space.lg, right: Space.lg, top: Space.md, bottom: Space.md })
-    .onClick(() => {
-      this.choosing = this.choosing === choosing ? '' : choosing;
+  ProviderRow() {
+    ListRow({ title: say('provider'), value: providerName(this.session, this.pick), chevron: true, first: true, onTap: () => {
+      this.picking = 'provider';
+    } })
+  }
+
+  @Builder
+  OptionRows() {
+    ListRow({
+      icon: $r('sys.symbol.checkmark_shield'), title: say('permission_mode'), subtitle: this.pick.note().text, subtitleTone: this.pick.note().tone,
+      subtitleLines: 3, value: modeName(this.pick.agent ?? '', this.pick.shownMode()), tone: this.pick.note().tone === 'danger' ? 'danger' : '', first: true,
+      onTap: () => {
+        this.picking = 'mode';
+      }
     })
-  }
-
-  @Builder
-  Choice(label: string, detail: string | null, chosen: boolean, action: () => void) {
-    Row({ space: Space.md }) {
-      Column({ space: 2 }) {
-        Text(label)
-          .fontSize(15)
-          .fontColor(this.colors.text)
-        if (detail !== null && detail.length > 0) {
-          Text(detail)
-            .fontSize(13)
-            .fontColor(this.colors.textMuted)
-            .maxLines(2)
-        }
-      }
-      .alignItems(HorizontalAlign.Start)
-      .layoutWeight(1)
-      if (chosen) {
-        SymbolGlyph($r('sys.symbol.checkmark'))
-          .fontSize(16)
-          .fontColor([this.colors.accent])
-      }
+    if (this.pick.loading || (this.pick.models ?? []).length > 0) {
+      ListRow({
+        icon: $r('sys.symbol.memory_module'), title: say('model'), value: modelLabel(this.pick),
+        onTap: (this.pick.models ?? []).length > 0 ? () => {
+          this.picking = 'model';
+        } : null
+      })
     }
-    .width('100%')
-    .padding({ left: Space.xl + Space.md, right: Space.lg, top: Space.sm, bottom: Space.sm })
-    .backgroundColor(this.colors.raised)
-    .accessibilityGroup(true)
-    .accessibilityDescription(chosen ? say('current') : '')
-    .onClick(action)
+    if (this.pick.efforts().length > 0) {
+      ListRow({ icon: $r('sys.symbol.lightbulb'), title: say('effort'), value: effortLabel(this.pick), onTap: () => {
+        this.picking = 'effort';
+      } })
+    }
   }
 
   build() {
-    Column({ space: Space.md }) {
-      if (this.showsProvider()) {
-        Column() {
-          this.OptionRow($r('app.string.provider'), 'provider')
-          if (this.choosing === 'provider') {
-            ForEach(this.providerOptions(), (option: ProviderOption) => {
-              this.Choice(option.name, null, option.id === this.pick.provider, () => this.pickProvider(option.id))
-            }, (option: ProviderOption) => `${option.id ?? ''}:${this.pick.provider ?? ''}`)
-          }
+    Column({ space: Space.lg }) {
+      if (providerShown(this.session, this.pick)) {
+        ListGroup() {
+          this.ProviderRow()
         }
-        .borderRadius(Radius.lg)
-        .clip(true)
-        .backgroundColor(this.colors.surface)
       }
       if (this.pick.agent !== null) {
-        Column() {
-          this.OptionRow($r('app.string.permission_mode'), 'mode')
-          if (this.choosing === 'mode') {
-            ForEach(this.pick.modes(), (mode: string) => {
-              this.Choice(modeName(this.pick.agent ?? '', mode), null, mode === this.pick.shownMode(this.preferredMode), () => {
-                this.pick.mode = mode;
-                this.choosing = '';
-              })
-            }, (mode: string) => `${mode}:${this.pick.shownMode(this.preferredMode)}`)
-          }
-          if (this.pick.loading || (this.pick.models ?? []).length > 0) {
-            this.OptionRow($r('app.string.model'), 'model')
-            if (this.choosing === 'model') {
-              ForEach(this.pick.models ?? [], (model: StartModel) => {
-                this.Choice(model.label, model.description, this.pick.shownModel() !== null && model.id === this.pick.shownModel()!.id, () => {
-                  this.pick.model = model.id;
-                  this.choosing = '';
-                })
-              }, (model: StartModel) => `${model.id}:${this.pick.model ?? ''}`)
-            }
-          }
-          if (this.pick.efforts().length > 0) {
-            this.OptionRow($r('app.string.effort'), 'effort')
-            if (this.choosing === 'effort') {
-              ForEach(this.pick.efforts(), (effort: string) => {
-                this.Choice(effortName(effort), null, effort === this.pick.pickedEffort(), () => {
-                  this.pick.effort = effort;
-                  this.choosing = '';
-                })
-              }, (effort: string) => `${effort}:${this.pick.effort ?? ''}`)
-            }
-          }
+        ListGroup({ title: say('options') }) {
+          this.OptionRows()
         }
-        .borderRadius(Radius.lg)
-        .clip(true)
-        .backgroundColor(this.colors.surface)
       }
     }
     .width('100%')
+    .bindSheet(this.picking.length > 0 && !this.locked, this.Choices(), sheetOptions(startOptionTitle(this.picking), this.colors, this.picking === 'model', () => {
+      this.picking = '';
+    }))
   }
 }

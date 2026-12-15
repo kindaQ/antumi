@@ -79,7 +79,10 @@ export function inside(candidate: string, parent: string, platform: NodeJS.Platf
 }
 export function desktopCli(file: string, platform: NodeJS.Platform): boolean {
   const normalized = file.replace(/\\/g, '/').toLowerCase()
-  return platform === 'darwin' ? /\.app\/contents\//.test(normalized) : platform === 'win32' && /\/(?:windowsapps|(?:chatgpt|codex)(?: desktop)?\/(?:app\/)?resources|zcode\/resources\/glm)\//.test(normalized)
+  if (platform === 'darwin') return /\.app\/contents\//.test(normalized)
+  if (platform !== 'win32') return false
+  return /\/(?:windowsapps|(?:chatgpt|codex)(?: desktop)?\/(?:app\/)?resources|zcode\/resources\/glm)\//.test(normalized)
+    || /\/openai\/codex\/bin\/(?:[^/]+\/)?codex\.exe$/.test(normalized)
 }
 
 function advertisesFlag(help: string, flag: string): boolean {

@@ -5,7 +5,7 @@ import { kimiTranscripts } from './kimi-transcripts'
 import type { AgentAdapter } from '../agent-adapter'
 import { AcpDriver } from '../acp/acp-driver'
 import { kimiDialect } from './kimi-dialect'
-import { detectKimi, kimiCatalog, kimiInstallation, requireKimi } from './kimi-cli'
+import { detectKimi, kimiCatalog, kimiInstallation, prepareKimiHistory, requireKimi } from './kimi-cli'
 
 export const kimi: AgentAdapter = {
   kind: 'kimi',
@@ -37,7 +37,11 @@ export const kimi: AgentAdapter = {
   installWithoutApplication: true,
   launch: {
     mcp: (server) => server,
-    prepare: async () => ({ command: await requireKimi() }),
+    prepare: async (stage, _mcp, launch) => {
+      const command = await requireKimi()
+      if (!launch.isolatedHistory) return { command }
+      return { command, env: await prepareKimiHistory(stage.sessionsRoot) }
+    },
     ready: async () => {}
   },
   turns: { serialized: true, stopAfterCancel: { cancelGraceMs: 3000, termGraceMs: 2000 }, retryByRestart: true, denialAsMessage: true },

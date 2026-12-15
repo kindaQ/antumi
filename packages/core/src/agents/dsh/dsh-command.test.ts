@@ -36,9 +36,17 @@ describe('DSH launch configuration', () => {
 
   it('locks planning and read-only stages and gives the knowledge base only its configured access', () => {
     expect(dshRuntimeConfig({ ...launch, planOnly: { dirs: ['/project', '/extra'] }, allowBypass: true, preferred: { permissionMode: 'bypass' } })).toMatchObject({ mode: 'plan', lock: 'plan', allowBypass: false, noEdit: ['/project', '/extra'] })
-    expect(dshRuntimeConfig({ ...launch, readOnly: { dirs: ['/project'] }, preferred: { permissionMode: 'acceptEdits' } })).toMatchObject({ mode: 'readOnly', lock: 'readOnly' })
+    expect(dshRuntimeConfig({ ...launch, readOnly: { dirs: ['/project'] }, preferred: { permissionMode: 'acceptEdits' } })).toMatchObject({ mode: 'read-only', lock: 'read-only' })
     expect(dshRuntimeConfig({ ...launch, knowledgeBase: { path: '/vault', write: false } })).toMatchObject({ workDirs: ['/extra'], noEdit: ['/vault'] })
     expect(dshRuntimeConfig({ ...launch, knowledgeBase: { path: '/vault', write: true } })).toMatchObject({ workDirs: ['/extra', '/vault'], noEdit: [] })
+  })
+
+  it('starts in workspace-write when a protected reference makes bypass unavailable', () => {
+    const bypass = { ...launch, allowBypass: true, preferred: { permissionMode: 'bypass' } }
+    expect(dshRuntimeConfig(bypass)).toMatchObject({ mode: 'danger-full-access', allowBypass: true })
+    expect(dshRuntimeConfig({ ...bypass, references: ['/pasted-text'] }))
+      .toMatchObject({ mode: 'workspace-write', allowBypass: false, noEdit: ['/pasted-text'] })
+    expect(dshRuntimeConfig({ ...bypass, allowBypass: false })).toMatchObject({ mode: 'workspace-write', allowBypass: false })
   })
 
   it('installs the default npm release on each supported host platform', () => {

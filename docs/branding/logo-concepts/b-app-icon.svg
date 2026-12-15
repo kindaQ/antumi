@@ -1,0 +1,3 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024"><defs><linearGradient id="g" x1="0" y1="100" x2="0" y2="924" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#E06A3C"/><stop offset="1" stop-color="#B8462A"/></linearGradient></defs>
+<rect x="100" y="100" width="824" height="824" rx="185" fill="url(#g)"/>
+<g transform="translate(192 192) scale(2.5)" fill="#FFF6EF"><g transform="translate(-4 -4)"><g fill="none" stroke="#FFF6EF" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"><path d="M212 124 L228 96 L244 91.7"/><path d="M196 120 L196 88 L212 72"/></g><circle cx="52" cy="150" r="32"/><circle cx="124" cy="150" r="26"/><circle cx="196" cy="150" r="32"/></g></g></svg>

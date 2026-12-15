@@ -36,6 +36,7 @@ export function squadMemberPrompt(task: Task, member: SquadMember, work: SquadWo
     `这次工作能力：${work.capability === 'develop' ? '开发，可以按用户设定的权限修改代码和运行验证' : '只读，只分析和审查，不能修改文件或运行会写入文件的命令'}。`,
     '其他成员使用相同的任务 worktree。只完成队长分配的工作，不自行启动其他开发 Agent，不做超出工作指令的改动。',
     '每个仓库分别使用任务 worktree；先阅读附加项目的 AGENTS.md、CLAUDE.md 等指令，在对应目录执行 Git、构建和测试。',
+    '先拿到验证结果再结束回合。回合结束后系统会收尾成员会话，仍在运行的后台命令会随会话停止。',
     '完成后在最终回复中说明改动、验证结果和阻碍，系统会交给队长。需要权限或信息时使用正常的审批与提问机制。',
     `工作指令：\n${work.instruction}`, `任务上下文：\n${context}`
   ].join('\n\n')

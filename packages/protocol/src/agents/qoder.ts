@@ -26,6 +26,7 @@ const SHARED = {
   readOnlyMode: 'ask',
   unattendedModes: ['auto'],
   capabilities: {
+    isolatedHistory: 'account',
     readOnly: false,
     unattended: true,
     bypass: true,

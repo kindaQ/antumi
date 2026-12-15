@@ -1,6 +1,6 @@
 // From the repository root: node packages/desktop/scripts/smoke-chat-edit.mjs
 // Use ANTUMI_CHROMIUM for a locally installed Chromium or Chrome executable.
-// Use --uploads, --drafts, --commands, --resume-commands, --quotes or --interrupt to run one group.
+// Use --uploads, --drafts, --commands, --resume-commands, --quotes, --team-plan or --interrupt to run one group.
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright-core'
@@ -98,8 +98,12 @@ try {
   ].map((entry) => ({ ...entry, name: `resume ${entry.resume}${entry.legacy ? ' with legacy delivery' : ''}${entry.task ? ' in task chat' : ''}` }))
   const interruptCases = ['ignored', 'completed', 'next-turn', 'legacy'].map((interrupt) => ({ name: 'interrupt: ' + interrupt, interrupt }))
   const quoteCases = ['win32', 'darwin'].map((quote) => ({ quote, name: 'quote selected chat text on ' + quote }))
-  const cases = process.argv.includes('--quotes') ? quoteCases : process.argv.includes('--interrupt') ? interruptCases : process.argv.includes('--resume-commands') ? resumeCases : process.argv.includes('--uploads') ? uploadCases : process.argv.includes('--drafts') ? draftCases
-    : process.argv.includes('--commands') ? commandCases : [...draftCases, ...uploadCases, ...commandCases, ...resumeCases, ...interruptCases, ...quoteCases]
+  const planCases = [
+    { name: 'pet plan explains unfinished dependencies', task: true, teamPlan: true, pet: true },
+    { name: 'team plan keeps the focused action', task: true, teamPlan: true }
+  ]
+  const cases = process.argv.includes('--team-plan') ? planCases : process.argv.includes('--quotes') ? quoteCases : process.argv.includes('--interrupt') ? interruptCases : process.argv.includes('--resume-commands') ? resumeCases : process.argv.includes('--uploads') ? uploadCases : process.argv.includes('--drafts') ? draftCases
+    : process.argv.includes('--commands') ? commandCases : [...draftCases, ...uploadCases, ...commandCases, ...resumeCases, ...interruptCases, ...quoteCases, ...planCases]
 
   const atMiddle = async (editor) => {
     await editor.press('Home')
@@ -401,6 +405,8 @@ try {
     const context = await browser.newContext({ locale: 'zh-CN' })
     try {
       const flags = new URLSearchParams({ ...(resolution ? { resolution } : {}), ...(rich || upload ? { rich: '' } : {}), ...(task ? { task: '' } : {}), ...(copy ? { copy: '' } : {}), ...(upload ? { upload } : {}), ...(leading ? { leading } : {}), ...(resume ? { resume } : {}), ...(legacy ? { legacy: '' } : {}) })
+      if (entry.pet) flags.set('pet', '')
+      if (entry.teamPlan) flags.set('team-plan', '')
       if (interrupt) flags.set('interrupt', interrupt)
       if (entry.quote) {
         flags.set('quote', '')
@@ -408,6 +414,56 @@ try {
       }
       const page = await open(context, flags)
       page.setDefaultTimeout(9000)
+      if (entry.teamPlan) {
+        const card = page.locator('.chat-plan')
+        if (entry.pet) {
+          await card.waitFor()
+          assert.match(await card.innerText(), /依赖的任务还没完成/)
+          console.log('PASS', name)
+          continue
+        }
+        const submit = card.locator('.chat-approve-footer button.primary')
+        await card.getByText(/团队资料暂不可用/).waitFor()
+        await page.evaluate(() => window.showTeam(true))
+        await submit.filter({ hasText: '开始团队开发' }).waitFor()
+        await page.evaluate(() => window.showTeam(false))
+        await submit.filter({ hasText: '保存计划' }).waitFor()
+        await card.getByRole('radio').last().focus()
+        await page.keyboard.press('Tab')
+        assert.equal(await submit.evaluate((button) => button === document.activeElement), true)
+        await page.evaluate(() => window.showTeam(true))
+        await card.getByText('交给「Team」按计划开发').waitFor()
+        assert.match(await submit.innerText(), /保存计划/)
+        await page.keyboard.press('Enter')
+        await page.waitForFunction(() => window.trace.some((call) => call.method === 'tasks.savePlan'))
+        assert.deepEqual(await calls(page, 'squads.start'), [])
+        await card.getByRole('radio').first().click()
+        await submit.focus()
+        await page.evaluate(() => window.showTeam(false))
+        await card.getByText('请重新选择').waitFor()
+        await page.keyboard.press('Enter')
+        assert.equal((await calls(page, 'tasks.savePlan')).length, 1)
+        assert.deepEqual(await calls(page, 'squads.start'), [])
+
+        await page.evaluate(() => window.showTeam(true))
+        await card.getByRole('radio', { name: /交给「Team」/ }).click()
+        await submit.focus()
+        const teamB = await page.evaluate(() => window.switchTeam())
+        const next = card.getByRole('radio', { name: /交给「Team B」/ })
+        await next.waitFor()
+        assert.equal(await submit.evaluate((button) => button === document.activeElement), true)
+        assert.match(await submit.innerText(), /请重新选择/)
+        await page.keyboard.press('Enter')
+        await submit.click({ force: true })
+        assert.deepEqual(await calls(page, 'squads.start'), [])
+        assert.equal((await calls(page, 'tasks.savePlan')).length, 1)
+        await next.click()
+        await submit.click()
+        await page.waitForFunction(() => window.trace.some((call) => call.method === 'squads.start'))
+        assert.deepEqual((await calls(page, 'squads.start')).map((params) => params.squadId), [teamB])
+        console.log('PASS', name)
+        continue
+      }
       if (entry.quote) {
         const modifier = entry.quote === 'darwin' ? 'Meta' : 'Control'
         const select = async (selector, text) => {

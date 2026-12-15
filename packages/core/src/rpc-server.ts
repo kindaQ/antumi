@@ -4,9 +4,13 @@ import type { AddressInfo } from 'node:net'
 import { WebSocketServer, WebSocket } from 'ws'
 import { ZodError } from 'zod'
 import {
+  agentDescriptor,
+  type AgentKind,
+  type Task,
   LEGACY_USAGE_WINDOW_KINDS,
   MOBILE_NOTIFICATIONS,
   RPC_ERROR,
+  RPC_MAX_FRAME_BYTES,
   mobileMayCall,
   type MobileAccess,
   RpcRequest,
@@ -37,13 +41,24 @@ export type Connection = {
   onClose(listener: () => void): () => void
   // A paired phone's connection, declared in system.hello by the gateway: from then on core holds
   // it to MOBILE_METHODS for this access, and sends it only MOBILE_NOTIFICATIONS.
-  mobile?: { deviceId: string; access: MobileAccess }
+  // `revoked` is set the moment its device is removed: the gateway closes the link only once the
+  // phone has its last answer, and until then core takes nothing more from it.
+  mobile?: { deviceId: string; access: MobileAccess; revoked?: boolean }
   // Antumi's MCP server for a locked-down conversation: it may call that conversation's tools and nothing else.
   channelTools?: { conversationId: string }
   // Ends the connection from core's side, as when its phone is revoked.
   close?(): void
   // What the client said it reads beyond the protocol version (system.hello `reads`).
   reads?: ReadonlySet<string>
+}
+
+export function readsAgent(connection: Connection, agent: AgentKind | null | undefined): boolean {
+  const required = agent && agentDescriptor(agent).clientRead
+  return !required || connection.reads?.has(required) === true
+}
+
+export function readsTask(connection: Connection, task: Pick<Task, 'agent' | 'plan'>): boolean {
+  return readsAgent(connection, task.agent) && readsAgent(connection, task.plan?.agent)
 }
 
 // Holds a connection, for good, to the tools of one conversation opened for a chat platform's
@@ -96,6 +111,8 @@ export function startRpcServer(options: {
   port: number
   token: string
   handlers: RpcHandlers
+  // Tests lower it to exercise an oversized frame; the real server keeps the protocol ceiling.
+  maxPayload?: number
 }): Promise<RpcServer> {
   const { handlers, token } = options
   const connections = new Set<Connection>()
@@ -118,6 +135,9 @@ export function startRpcServer(options: {
     const { id, method, params } = request.data
     if (!isRpcMethod(method)) {
       return errorFrame(id, RPC_ERROR.methodNotFound, `unknown method ${method}`)
+    }
+    if (connection.mobile?.revoked) {
+      return errorFrame(id, RPC_ERROR.rejected, 'This phone is no longer paired', 'mobile-revoked')
     }
     // Before any handler: a phone's request that its device may not make never reaches one.
     if (connection.mobile && !mobileMayCall(method, connection.mobile.access)) {
@@ -147,10 +167,12 @@ export function startRpcServer(options: {
 
   // Loopback only, and every client must present the token from core.json:
   // any web page can open ws://127.0.0.1, so the port alone is not a boundary.
+  // The ceiling only bounds a runaway local client; a config transfer file
+  // travels as one frame and carries the user's whole home settings.
   const wss = new WebSocketServer({
     host: '127.0.0.1',
     port: options.port,
-    maxPayload: 4 * 1024 * 1024,
+    maxPayload: options.maxPayload ?? RPC_MAX_FRAME_BYTES,
     verifyClient: ({ req }: { req: IncomingMessage }) => tokenMatches(req.url, token)
   })
 
@@ -168,7 +190,7 @@ export function startRpcServer(options: {
       browsing: new Set(),
       usageKinds: new Set(LEGACY_USAGE_WINDOW_KINDS),
       notify: (name, params) => {
-        if (connection.mobile && !MOBILE_NOTIFICATIONS.has(name)) return
+        if (connection.mobile && (connection.mobile.revoked || !MOBILE_NOTIFICATIONS.has(name))) return
         if (connection.channelTools) return
         const frame = JSON.stringify({ jsonrpc: '2.0', method: name, params })
         if (connection.mobile && Buffer.byteLength(frame) > MAX_FRAME_BYTES) return
@@ -184,9 +206,22 @@ export function startRpcServer(options: {
     socket.on('message', (data) => {
       void handleFrame(data.toString(), connection).then(send)
     })
+    // A frame over the ceiling makes ws emit here; without a listener the unhandled error
+    // would take core down with it. The close that follows cleans the connection up.
+    socket.on('error', (error) => {
+      console.error('[antumi-core] socket error', error)
+    })
     socket.on('close', () => {
       connections.delete(connection)
-      closeListeners.forEach((listener) => listener())
+      // One failing listener must not crash core or skip cleanup for the rest.
+      for (const listener of closeListeners) {
+        try {
+          listener()
+        } catch (error) {
+          console.error('[antumi-core] close listener failed', error)
+        }
+      }
+      closeListeners.clear()
     })
   })
 

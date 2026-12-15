@@ -38,7 +38,7 @@ describe('title naming settings', () => {
     expect(html).toContain('手动重命名优先')
     expect(html).toContain('计入少量用量')
     const label = { off: '关闭', first: '首轮总结', latest: '每轮更新' }[mode]
-    expect(html).toContain(`aria-checked="true">${label}`)
+    expect(html).toContain(`aria-checked="true" tabindex="0">${label}`)
   })
 
   it('saves the chosen mode and model choices to core', () => {

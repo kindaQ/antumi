@@ -3,16 +3,16 @@ import { checkMove, type Task } from './task'
 
 // A pull request for a task's branch in one of its repos (feature pull-requests). Core opens it on
 // the host, remembers it, and keeps a copy of what the host says about it; a client never talks to
-// the host itself. github.com, and GitLab (gitlab.com or an instance the user signed in to), which
-// calls one a merge request.
+// the host itself. GitLab calls one a merge request. GitLab and CNB also support instances
+// the user signed in to.
 
-export const PULL_REQUEST_HOSTS = ['github', 'gitlab'] as const
+export const PULL_REQUEST_HOSTS = ['github', 'gitlab', 'cnb'] as const
 export const PullRequestHostKind = z.enum(PULL_REQUEST_HOSTS)
 export type PullRequestHostKind = z.infer<typeof PullRequestHostKind>
 
-// owner: the GitHub account, or GitLab's namespace, which nests (group/sub). origin: where a GitLab
+// owner: the GitHub account, or the GitLab/CNB namespace, which nests (group/sub). origin: where a GitLab
 // instance other than gitlab.com is (scheme, host, port and the path it is installed under), whose
-// API is `<origin>/api/v4`; absent for github.com and gitlab.com. Rows from before GitLab parse as is.
+// API is `<origin>/api/v4`. CNB uses its plugin's API address. Absent for the public default sites.
 export const PullRequestRepo = z.object({
   host: PullRequestHostKind,
   owner: z.string().min(1).max(500),
@@ -25,10 +25,14 @@ export type PullRequestRepo = z.infer<typeof PullRequestRepo>
 // links on a host a client does not name out of what it sends that client, as an older client's
 // schema refuses them, and with them every link in the same answer.
 export const PULL_REQUEST_GITLAB = 'pull-requests-gitlab'
-export const CLIENT_READS = [PULL_REQUEST_GITLAB] as const
+export const PULL_REQUEST_CNB = 'pull-requests-cnb'
+export const CLIENT_READS = [PULL_REQUEST_GITLAB, PULL_REQUEST_CNB] as const
 
 // What the host calls one, in the interface's words: GitLab's are merge requests.
 export const pullRequestNoun = (host: PullRequestHostKind | undefined): 'PR' | 'MR' => (host === 'gitlab' ? 'MR' : 'PR')
+
+// CNB's public creation API has no draft field.
+export const supportsDraftPullRequest = (host: PullRequestHostKind | undefined): boolean => host !== 'cnb'
 
 // A check run or commit status on the head commit, in the terms both share.
 export const PullRequestCheck = z.object({
@@ -146,9 +150,9 @@ export const PullRequestMergeMethod = z.enum(PULL_REQUEST_MERGE_METHODS)
 export type PullRequestMergeMethod = z.infer<typeof PullRequestMergeMethod>
 
 // The ways a host merges, the default first. GitLab squashes or not per merge; whether it rebases
-// is the project's merge method, not the request's.
+// is the project's merge method, not the request's. CNB cannot atomically verify the expected head.
 export function mergeMethodsFor(host: PullRequestHostKind): readonly PullRequestMergeMethod[] {
-  return host === 'gitlab' ? ['squash', 'merge'] : PULL_REQUEST_MERGE_METHODS
+  return host === 'cnb' ? [] : host === 'gitlab' ? ['squash', 'merge'] : PULL_REQUEST_MERGE_METHODS
 }
 
 // What of a pull request is handed to the task's agent: failed checks, or review comments.

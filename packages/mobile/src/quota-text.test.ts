@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { AgentUsage, ModelProvider, ProviderPlanUsage, UsageWindow } from '@antumi/protocol'
 import { clock } from './chat-text'
 import { fill, strings } from './i18n'
-import { exhaustedText, hasNewApiQuota, hasPlanUsage, planErrorText, quotaProviders, resetText, shownProviderPlans, shownQuotas, usedText, windowName } from './quota-text'
+import { exhaustedText, hasNewApiQuota, hasPlanUsage, planErrorText, quotaProviders, quotaRows, resetText, shownProviderPlans, shownQuotas, usedText, windowName } from './quota-text'
 
 // In whichever language the test machine runs: the words come from strings, the logic is checked.
 
@@ -119,5 +119,24 @@ describe('wording usage limits', () => {
       ['zhipu-glm-coding-1', null],
       ['zhipu-3', 'session']
     ])
+  })
+
+  it('lists one row per agent account and provider, each by its tightest window, for the quota screen to open', () => {
+    const weekly = window({ kind: 'weekly', usedPercent: 85, windowMinutes: 10_080, resetsAt: NOW + 72 * HOUR })
+    const rows = quotaRows([
+      usage({ windows: [window(), weekly] }),
+      usage({ account: 'work', windows: [window({ usedPercent: 10 })] }),
+      usage({ agent: 'codex', status: 'signed-out' })
+    ], [
+      provider({ planUsage: planUsage({ status: 'error', windows: [], error: 'auth-expired' }) }),
+      provider({ id: 'custom-1', name: 'Relay', preset: 'custom', newApiThreshold: 50_000, newApiQuota: { status: 'ok', key: 120, balance: 500 } }),
+      provider({ id: 'zhipu-2' })
+    ], NOW)
+    expect(rows.map((row) => [row.target, row.window?.kind ?? null])).toEqual([
+      ['claude/default', 'weekly'], ['claude/work', 'session'], ['provider/zhipu-glm-coding-1', null], ['provider/custom-1', null]
+    ])
+    expect(rows[1]?.name).toMatch(/ · work$/)
+    expect(rows[2]?.error).toBe(strings.quotaKeyRejected)
+    expect(rows[3]?.lines.length).toBeGreaterThan(0)
   })
 })

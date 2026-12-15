@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { DatabaseSync } from 'node:sqlite'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TodoGroup } from '@antumi/protocol'
 import { TaskStore } from './task-store'
 import { TodoStore } from './todo-store'
@@ -99,5 +100,73 @@ describe('TodoStore', () => {
       ['a', [['上线前', ['通知运营', '补测试']], ['已完成', ['改版本号']]]],
       ['c', [['可选', ['整理文档']]]]
     ])
+  })
+
+  it('batch-checks 120 items in one conversation with a single SQLite write and a single broadcast', () => {
+    const targets: Array<{ conversationId: string; groupId: string; itemId: string }> = []
+    for (let g = 0; g < 4; g++) {
+      const items = Array.from({ length: 30 }, (_, index) => ({ text: `事项 ${g}-${index}`, owner: 'user' as const }))
+      const saved = todos.add('c1', { title: `分组 ${g}`, items })
+      const addedGroup = saved.at(-1)!
+      for (const item of addedGroup.items) {
+        targets.push({ conversationId: 'c1', groupId: addedGroup.id, itemId: item.id })
+      }
+    }
+    expect(targets).toHaveLength(120)
+    told = []
+    clock = 500
+    const writes: string[] = []
+    const originalPrepare = DatabaseSync.prototype.prepare
+    const spy = vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (this: DatabaseSync, sql: string) {
+      if (sql.includes('INSERT INTO conversation_todos')) writes.push(sql)
+      return originalPrepare.call(this, sql)
+    })
+    try {
+      expect(todos.checkMany(targets, true)).toEqual([])
+      expect(writes).toHaveLength(1)
+      expect(told).toHaveLength(1)
+      expect(told[0]?.conversationId).toBe('c1')
+      const persisted = todos.list('c1')
+      expect(persisted.flatMap((group) => group.items)).toHaveLength(120)
+      expect(persisted.flatMap((group) => group.items).every((item) => item.done && item.doneAt === 500)).toBe(true)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('batch-checks across multiple sessions once per changed session, skipping unchanged sessions and reporting missing items', () => {
+    const [g1] = todos.add('c1', { title: '甲', items: [{ text: 'a1', owner: 'user' }, { text: 'a2', owner: 'agent' }, { text: 'a3', owner: 'user' }] })
+    const [g2] = todos.add('c2', { title: '乙', items: [{ text: 'b1', owner: 'user' }, { text: 'b2', owner: 'user' }] })
+    const [g3] = todos.add('c3', { title: '丙', items: [{ text: 'c1-done', owner: 'user' }] })
+    todos.check('c3', g3!.id, g3!.items[0]!.id, true)
+    told = []
+    clock = 700
+    const writes: string[] = []
+    const originalPrepare = DatabaseSync.prototype.prepare
+    const spy = vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (this: DatabaseSync, sql: string) {
+      if (sql.includes('INSERT INTO conversation_todos')) writes.push(sql)
+      return originalPrepare.call(this, sql)
+    })
+    try {
+      const failed = todos.checkMany([
+        { conversationId: 'c1', groupId: g1!.id, itemId: g1!.items[0]!.id },
+        { conversationId: 'c1', groupId: g1!.id, itemId: g1!.items[1]!.id },
+        { conversationId: 'c1', groupId: g1!.id, itemId: 'deleted-item' },
+        { conversationId: 'c2', groupId: g2!.id, itemId: g2!.items[0]!.id },
+        { conversationId: 'c2', groupId: g2!.id, itemId: g2!.items[1]!.id },
+        { conversationId: 'c3', groupId: g3!.id, itemId: g3!.items[0]!.id },
+        { conversationId: 'c4', groupId: 'missing-group', itemId: 'missing-item' }
+      ], true)
+      expect(failed).toEqual([
+        { conversationId: 'c1', groupId: g1!.id, itemId: 'deleted-item', reason: 'todo-not-found' },
+        { conversationId: 'c4', groupId: 'missing-group', itemId: 'missing-item', reason: 'todo-not-found' }
+      ])
+      expect(writes).toHaveLength(2)
+      expect(told.map((entry) => entry.conversationId)).toEqual(['c1', 'c2'])
+      expect(todos.list('c1')[0]?.items.map((item) => item.done)).toEqual([true, true, false])
+      expect(todos.list('c2')[0]?.items.map((item) => item.done)).toEqual([true, true])
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

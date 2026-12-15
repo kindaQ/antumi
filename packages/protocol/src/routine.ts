@@ -107,7 +107,12 @@ export type Routine = z.infer<typeof Routine>
 export const RoutineSummary = Routine.pick({
   id: true, title: true, enabled: true, schedule: true, nextRunAt: true,
   conversationMode: true, conversationId: true, lastRun: true
-}).extend({ lastRun: ScheduledRun.omit({ result: true }).nullable() })
+}).extend({
+  lastRun: ScheduledRun.omit({ result: true }).nullable(),
+  // The saved agent it runs as, null for a bare agent's: a phone lists it on that agent's page
+  // without being sent what it is told to do. Older cores leave it out.
+  profileId: z.string().uuid().nullable().optional()
+})
 export type RoutineSummary = z.infer<typeof RoutineSummary>
 
 // Parsed one by one, so a routine a newer core describes differently drops alone.

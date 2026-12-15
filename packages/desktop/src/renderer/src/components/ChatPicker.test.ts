@@ -258,3 +258,55 @@ describe('ChatModelMenu', () => {
     expect(html).toContain('aria-label="Search models"')
   })
 })
+
+describe('ChatModelMenu default entry', () => {
+  const defaultChoice = { label: '默认', description: 'Antigravity Flash' }
+
+  it('offers the default above the models, checked while nothing is picked', () => {
+    const html = renderToStaticMarkup(createElement(ChatModelMenu, {
+      models,
+      model: null,
+      effort: null,
+      switching: null,
+      efforts: opus.efforts,
+      defaultChoice,
+      onPickModel: () => {},
+      onEffort: () => {}
+    }))
+
+    expect(html.indexOf('title="默认"')).toBeLessThan(html.indexOf('Claude Opus'))
+    // Only the default can hold the check while nothing is picked.
+    expect(html.split('aria-checked="true"').length - 1).toBe(1)
+  })
+
+  it('keeps the default unchecked once a model is picked', () => {
+    const html = renderToStaticMarkup(createElement(ChatModelMenu, {
+      models,
+      model: opus.value,
+      effort: null,
+      switching: null,
+      efforts: [],
+      defaultChoice,
+      onPickModel: () => {},
+      onEffort: () => {}
+    }))
+
+    expect(html).toContain('title="默认"')
+    // The check belongs to the picked model alone; a second "true" would mean the default stayed checked.
+    expect(html.split('aria-checked="true"').length - 1).toBe(1)
+  })
+
+  it('omits the entry when the caller offers no default', () => {
+    const html = renderToStaticMarkup(createElement(ChatModelMenu, {
+      models,
+      model: null,
+      effort: null,
+      switching: null,
+      efforts: [],
+      onPickModel: () => {},
+      onEffort: () => {}
+    }))
+
+    expect(html).not.toContain('title="默认"')
+  })
+})

@@ -1,11 +1,17 @@
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { MAX_TODO_GROUPS, MAX_TODO_ITEMS, TodoList, todoGroupDone, type RpcParsedParams, type TodoGroup } from '@antumi/protocol'
+import { MAX_TODO_GROUPS, MAX_TODO_ITEMS, TodoList, todoGroupDone, type RpcParsedParams, type TodoBatchFailure, type TodoBatchTarget, type TodoGroup, type TodoItem } from '@antumi/protocol'
 import { Rejection } from './rejection'
 
 type AddParams = Omit<RpcParsedParams<'todos.add'>, 'id'>
 
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
+
+const applyDone = (item: TodoItem, done: boolean, at: number): TodoItem => ({
+  ...item,
+  done,
+  doneAt: done ? (item.done ? item.doneAt : at) : null
+})
 
 // Each conversation's to-dos, as one list of groups. Every change goes through `changed`, which
 // tells the clients; a conversation that goes takes its list with it (drop).
@@ -73,11 +79,63 @@ export class TodoStore {
     const at = this.now()
     return this.change(conversationId, groupId, (group) => ({
       ...group,
-      items: group.items.map((item) => itemId === undefined || item.id === itemId
-        ? { ...item, done, doneAt: done ? (item.done ? item.doneAt : at) : null }
-        : item),
+      items: group.items.map((item) => (itemId === undefined || item.id === itemId ? applyDone(item, done, at) : item)),
       updatedAt: at
     }), itemId)
+  }
+
+  // Checks multiple items grouped by conversation so each changed conversation is validated,
+  // persisted and broadcast once (changed), returning items that no longer exist or could not be saved.
+  checkMany(items: readonly TodoBatchTarget[], done: boolean): TodoBatchFailure[] {
+    const byConversation = new Map<string, TodoBatchTarget[]>()
+    for (const target of items) {
+      const list = byConversation.get(target.conversationId) ?? []
+      list.push(target)
+      byConversation.set(target.conversationId, list)
+    }
+    const at = this.now()
+    const failed: TodoBatchFailure[] = []
+    for (const [conversationId, requested] of byConversation) {
+      const groups = this.list(conversationId)
+      const groupMap = new Map(groups.map((group) => [group.id, new Map(group.items.map((item) => [item.id, item]))]))
+      const changedByGroup = new Map<string, Set<string>>()
+      const validTargets: TodoBatchTarget[] = []
+      let changed = false
+      for (const target of requested) {
+        const existing = groupMap.get(target.groupId)?.get(target.itemId)
+        if (!existing) {
+          failed.push({ ...target, reason: 'todo-not-found' })
+          continue
+        }
+        validTargets.push(target)
+        if (existing.done !== done) {
+          changed = true
+          let itemIds = changedByGroup.get(target.groupId)
+          if (!itemIds) {
+            itemIds = new Set<string>()
+            changedByGroup.set(target.groupId, itemIds)
+          }
+          itemIds.add(target.itemId)
+        }
+      }
+      if (!changed) continue
+      const nextGroups = groups.map((group) => {
+        const itemIds = changedByGroup.get(group.id)
+        if (!itemIds) return group
+        return {
+          ...group,
+          items: group.items.map((item) => (itemIds.has(item.id) ? applyDone(item, done, at) : item)),
+          updatedAt: at
+        }
+      })
+      try {
+        this.save(conversationId, nextGroups)
+      } catch (error) {
+        const reason = error instanceof Rejection ? error.reason : 'todo-update-failed'
+        for (const target of validTargets) failed.push({ ...target, reason })
+      }
+    }
+    return failed
   }
 
   // An item's text, or the group's title when no item is named.

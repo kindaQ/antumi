@@ -3,8 +3,9 @@ import { useId, useRef, useState, type FormEvent } from 'react'
 import { AGENT_KINDS, agentDescriptor, knowledgeBaseSkillRefs, skillRepositoryUrl, type RecommendedSkillRepo, type SkillRepo, type SkillSearchResult } from '@antumi/protocol'
 import { useEffect } from 'react'
 import { perform, useCore } from '../core-store'
+import { canPickFolder, pickFolder } from '../desktop-bridge'
 import { agentLabel } from '../labels'
-import { Segmented, SettingsGroup } from './SettingsControls'
+import { Segmented, SettingsGroup, SettingsRow } from './SettingsControls'
 import { SkillActivationDialog } from './SkillActivationDialog'
 import { SkillRepoSettings } from './SkillRepoSettings'
 import { SettingsEmptyState } from './SettingsEmptyState'
@@ -12,11 +13,16 @@ import { LocalSkillsList } from './LocalSkillsList'
 import { BoltIcon } from './icons'
 
 // Available installation routes, after the installed library.
-export type SkillAddTab = 'recommended' | 'search' | 'url'
+export type SkillAddTab = 'recommended' | 'search' | 'url' | 'folder'
 type SkillTab = 'installed' | 'local' | SkillAddTab
 
-export function skillAddTabs(options: { recommended: boolean; search: boolean }): SkillAddTab[] {
-  return [...(options.recommended ? ['recommended' as const] : []), ...(options.search ? ['search' as const] : []), 'url' as const]
+export function skillAddTabs(options: { recommended: boolean; search: boolean; folder: boolean }): SkillAddTab[] {
+  const tabs: SkillAddTab[] = []
+  if (options.recommended) tabs.push('recommended')
+  if (options.search) tabs.push('search')
+  tabs.push('url')
+  if (options.folder) tabs.push('folder')
+  return tabs
 }
 
 // Keep the chosen tab when it is still offered; otherwise the first one, which is the richest.
@@ -124,6 +130,7 @@ export function SkillsSettingsSection() {
   const searchSupported = useCore((s) => s.rpc?.features.includes('skills-search') ?? false)
   const managed = useCore((s) => s.rpc?.features.includes('skills-activation') ?? false)
   const localSupported = useCore((s) => s.rpc?.features.includes('skills-local') ?? false)
+  const folderSupported = useCore((s) => s.rpc?.features.includes('skills-import-folder') ?? false)
   const base = useCore((s) => s.chatSettings?.knowledgeBase ?? null)
   const repos = useCore((s) => s.skillRepos)
   const [recommended, setRecommended] = useState<RecommendedSkillRepo[] | null>(null)
@@ -153,21 +160,38 @@ export function SkillsSettingsSection() {
     }
   }
 
+  const importFolder = async () => {
+    setInstalling(true)
+    try {
+      const saved = await perform(async (rpc) => {
+        const path = await pickFolder(undefined, t('SkillsSettingsSection.chooseSkillFolder'))
+        if (!path) return null
+        return repos.find((repo) => repo.url === path) ?? rpc.call('skills.importFolder', { path })
+      })
+      if (saved) onManage(saved.id)
+    } finally {
+      setInstalling(false)
+    }
+  }
+
   if (!connected) return <p className="settings-empty">{t('ChatCommandSettings.connectToAntumiCoreToView')}</p>
   // Which agents take a bundle is the descriptors' to say.
   const takers = AGENT_KINDS.filter((kind) => agentDescriptor(kind).capabilities.skills).map(agentLabel)
   const others = AGENT_KINDS.filter((kind) => !agentDescriptor(kind).capabilities.skills).map(agentLabel)
   const suggested = recommended ?? []
-  const tabs = skillAddTabs({ recommended: suggested.length > 0, search: searchSupported })
+  const tabs = skillAddTabs({ recommended: suggested.length > 0, search: searchSupported, folder: folderSupported && canPickFolder() })
   const active = tab === 'installed' || (tab === 'local' && localSupported) ? tab : activeSkillAddTab(tabs, tab === 'local' ? tabs[0] ?? 'url' : tab)
   const current = repos.find((repo) => repo.id === managing)
   const fallback = knowledgeBaseSkillRefs(base)
   const installedLabel = repos.length > 0 ? t('SkillsSettingsSection.installed', { value1: repos.length }) : t('InstalledAgentsSettings.installed')
   const visible = repos.filter((repo) => [repo.plugin?.name, repo.id, repo.url, ...repo.skills.flatMap((skill) => [skill.name, skill.description])].some((value) => value?.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase())))
-  const tabOptions = tabs.map((value) => ({
-    value,
-    label: value === 'recommended' ? t('AgentPicker.recommended') : value === 'search' ? t('SkillsSettingsSection.searchTheSkillMarket') : t('SkillsSettingsSection.installFromAnotherRepository')
-  }))
+  const labels = {
+    recommended: t('AgentPicker.recommended'),
+    search: t('SkillsSettingsSection.searchTheSkillMarket'),
+    url: t('SkillsSettingsSection.installFromAnotherRepository'),
+    folder: t('SkillsSettingsSection.importFolder')
+  }
+  const tabOptions = tabs.map((value) => ({ value, label: labels[value] }))
   return (
     <div className="skills-library">
       <div className="settings-skill-tabs">
@@ -199,6 +223,13 @@ export function SkillsSettingsSection() {
           </ul>
         )}
         {searchSupported && <div hidden={active !== 'search'}><SearchMarket repos={repos} canManage={managed} onManage={onManage} /></div>}
+        {active === 'folder' && (
+          <SettingsRow
+            label={t('SkillsSettingsSection.chooseSkillFolder')}
+            description={t('SkillsSettingsSection.folderHint')}
+            control={() => <button type="button" className="button primary" disabled={installing} onClick={() => void importFolder()}>{installing ? t('McpSettingsSection.importing') : t('ChatProjects.chooseFolder')}</button>}
+          />
+        )}
         {active === 'url' && (
           <>
             <form className="settings-skill-install" onSubmit={(event) => void install(event)}>

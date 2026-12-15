@@ -85,6 +85,65 @@ describe('ZCode over its app-server', () => {
     expect(live.activity()).toBe('idle')
   })
 
+  it('sends /compact and /compress as ZCode\'s compact command, not as text', () => {
+    const driver = opened()
+    for (const text of ['/compact', '/compress', '  /compact  ']) {
+      const { wire } = driver.send(text)
+      expect(wire).toMatchObject({ method: 'v4/command', params: { type: 'compact', payload: {} } })
+    }
+  })
+
+  it('holds the queue for a compaction and releases it when the marker arrives', () => {
+    const driver = opened()
+    driver.apply({ dir: 'queue', at: 1, text: '/compact', ref: 'compact-1' })
+    driver.apply({ dir: 'queue', at: 1, text: 'next', ref: 'next-1' })
+    const queued = driver.queuedToSend()!
+    const { wire, logged } = driver.send(queued.text)
+    driver.apply({ dir: 'out', at: 2, frame: logged, ref: queued.ref })
+    expect(driver.queuedToSend()).toBeNull()
+    const sent = Sent.parse(wire)
+    receive(driver, { id: sent.id, result: { status: 'accepted' } })
+    expect(driver.queuedToSend()).toBeNull()
+    receive(driver, topic('sess_1', { kind: 'deltas', deltas: [{ op: 'row.appended', row: { kind: 'timelineMarker', rowId: 1, marker: { type: 'compact' } } }] }))
+    expect(driver.queuedToSend()?.ref).toBe('next-1')
+    expect(items(driver, 'turn').at(-1)).toMatchObject({ state: 'completed' })
+  })
+
+  it.each(['success', 'noop'])('waits for the compact turn header after a %s marker', (status) => {
+    const driver = opened({ ...OPTIONS, instructions: 'Keep the first message instructions' })
+    const sent = sendText(driver, '/compact', 'compact-1')
+    const commandId = sent.params?.commandId
+    driver.apply({ dir: 'queue', at: 4, text: 'next', ref: 'next-1' })
+    receive(driver, { id: sent.id, result: { status: 'accepted' } })
+    const header = { kind: 'turnHeader', rowId: 1, turnId: 'compact-turn', sourceCommandId: commandId }
+    const marker = { kind: 'timelineMarker', rowId: 2, turnId: 'compact-turn', sourceCommandId: commandId }
+    const delta = (sequence: number, op: string, row: unknown) =>
+      receive(driver, topic('sess_1', { kind: 'deltas', deltas: [{ op, row }] }, sequence - 1, sequence))
+
+    delta(1, 'row.appended', { ...header, state: 'running' })
+    delta(2, 'row.appended', { ...marker, marker: { type: 'compact', status: 'running' } })
+    expect(driver.canSteer()).toBe(false)
+    expect(driver.queuedToSend()).toBeNull()
+    expect(items(driver, 'notice')).toHaveLength(0)
+
+    delta(3, 'row.upserted', { ...marker, marker: { type: 'compact', status } })
+    expect(driver.queuedToSend()).toBeNull()
+    delta(4, 'row.upserted', { ...header, state: 'completedSuccess' })
+
+    expect(items(driver, 'notice').map((item) => item.text)).toEqual([status === 'success' ? '对话上下文已压缩' : '当前上下文无需压缩'])
+    expect(driver.queuedToSend()?.ref).toBe('next-1')
+    expect(driver.send('next').wire).toMatchObject({ params: { payload: { text: expect.stringContaining('Keep the first message instructions') } } })
+  })
+
+  it('reports a top-level error for compact as a failed turn', () => {
+    const driver = opened()
+    const { wire, logged } = driver.send('/compact')
+    driver.apply({ dir: 'out', at: 2, frame: logged, ref: 'compact-1' })
+    const sent = Sent.parse(wire)
+    receive(driver, { id: sent.id, error: { message: 'bad params' } })
+    expect(items(driver, 'turn').at(-1)).toMatchObject({ state: 'failed', error: expect.stringContaining('bad params') })
+  })
+
   it('lists the whole catalog, on a session it makes as on one it resumes, from session/resume alone', () => {
     // The recordings hold two mock models; session/read would have named the one each session runs.
     const sent = (name: string) => records(name).flatMap((record) => { const frame = Sent.safeParse(record.dir === 'out' ? record.frame : null); return frame.success ? [frame.data] : [] })

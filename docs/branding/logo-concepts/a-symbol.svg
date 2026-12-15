@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256"><title>A mascot head v2</title>
+<g transform="translate(0 -4)"><g fill="none" stroke="#000" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"><path d="M100 92 L89.3 52 L57.3 36"/><path d="M156 92 L166.7 52 L198.7 36"/></g>
+<path fill-rule="evenodd" d="M128 76 C190 76 216 112 216 156 C216 200 180 228 128 228 C76 228 40 200 40 156 C40 112 66 76 128 76 Z
+M88 132 a14 14 0 0 1 28 0 v28 a14 14 0 0 1 -28 0 Z M140 132 a14 14 0 0 1 28 0 v28 a14 14 0 0 1 -28 0 Z"/>
+</g></svg>

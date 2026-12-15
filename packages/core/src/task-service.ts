@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { ChatPermissionMode, TaskReviewNotice } from '@antumi/protocol'
+import { agentBypassMode, restorePermissionMode, type ChatPermissionMode, type TaskReviewNotice } from '@antumi/protocol'
 import type { TaskCreationLink, TaskWriteLink } from './task-store'
 import type { AgentProfile } from '@antumi/protocol'
 import { stat } from 'node:fs/promises'
@@ -331,6 +331,11 @@ export class TaskService {
 
   list(status?: TaskStatus): Task[] {
     return this.store.list(status)
+  }
+
+  // By its full id only; null once it is deleted.
+  find(id: string): Task | null {
+    return this.store.get(id)
   }
 
   // Accepts a full id or a short prefix of one.
@@ -802,13 +807,15 @@ export class TaskService {
       const going = run?.kind === 'allowed' ? run.mode : unattended
       // By hand with no mode picked, it plans where that is all the task can do yet.
       const unpicked = held && !checkStartMode(dependencies, held) ? held : 'plan'
-      const permissionMode = run?.kind === 'waits' ? held ?? run.mode
+      const selectedMode = run?.kind === 'waits' ? held ?? run.mode
         : going ? await chats.unattendedStartMode(agent, going, launch.model, provider) : launch.permissionMode ?? unpicked
+      const permissionMode = restorePermissionMode(agent, selectedMode)
       const modeBlocker = checkStartMode(dependencies, permissionMode)
       if (modeBlocker) throw new Rejection(modeBlocker)
       // Allowing everything is the user's word on the agent: this start need not bring it again.
-      const bypassable = !waits && (Boolean(allowBypass) || run?.kind === 'allowed' || (permissionMode === 'bypass' && held === 'bypass'))
-      if (permissionMode === 'bypass' && !bypassable && going !== 'bypass') throw new Rejection('chat-option-invalid', '全部放行需要先在设置中开启')
+      const bypass = agentBypassMode(agent)
+      const bypassable = !waits && (Boolean(allowBypass) || run?.kind === 'allowed' || (permissionMode === bypass && held === bypass))
+      if (permissionMode === bypass && !bypassable && going !== 'bypass') throw new Rejection('chat-option-invalid', '全部放行需要先在设置中开启')
       const as = profile ?? given ?? undefined
       // A leader coordinates in its run's mode, held to that by its brief (see readerMode).
       const chatMode = coordinator ? readerMode(agent, permissionMode, Boolean(allowBypass)) : permissionMode
@@ -1206,7 +1213,7 @@ export class TaskService {
     return this.changed(this.store.update(id, { plan }))
   }
 
-  async resumeSquadLeader(id: string, leader?: { permissionMode: ChatPermissionMode; allowBypass: boolean }, opening?: SquadOpeningHooks & {
+  async resumeSquadLeader(id: string, leader?: ModelChoice & { permissionMode: ChatPermissionMode; allowBypass: boolean }, opening?: SquadOpeningHooks & {
     setupWorktrees: readonly string[]
     coordinator: string
     handoffPath: string | null
@@ -1240,8 +1247,9 @@ export class TaskService {
           cwd: workspace.cwd, extraDirs: workspace.extraDirs, referenceDirs: workspace.referenceDirs, planOnly: false,
           readable: handoffPath ? [...images.readable, handoffPath] : images.readable,
           // In its run's mode, by its brief alone; with no run to go by, fenced as it always was.
-          workspaceReadOnly: true, readOnlyByInstruction: Boolean(leader), session: 'resume', allowBypass: leader?.allowBypass ?? false,
-          ...(initial ? { ...task.launch, permissionMode: leader?.permissionMode ?? agentDescriptor(agent).readOnlyMode } : leader ? { permissionMode: leader.permissionMode } : {}),
+          workspaceReadOnly: true, readOnlyByInstruction: Boolean(leader), session: 'resume', allowBypass: false,
+          ...(initial ? { ...task.launch, permissionMode: agentDescriptor(agent).readOnlyMode } : {}),
+          ...leader,
           ...(opening?.profile ? { profile: opening.profile } : {}),
           deferOpening: Boolean(opening),
           ...(prompt && !handoffPath ? { opening: { text: prompt, imageIds } } : {})

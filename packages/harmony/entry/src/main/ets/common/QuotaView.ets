@@ -1,7 +1,9 @@
 import { AgentUsage, UsageWindow, percentText, resetText, stale, tightestWindow, usageLevel, usedText, windowName } from '../model/usage';
 import { agentName, ago } from '../model/conversation';
 import { say } from '../model/words';
-import { PALETTE_KEY, Radius, Space, currentColors } from './Theme';
+import { PALETTE_KEY, Radius, Space, Type, currentColors } from './Theme';
+import { ListGroup, ROW_PADDING, RowDivider } from './ListGroup';
+import { sheetOptions } from './Sheet';
 import { PaletteColors } from '../model/palettes';
 import { LOCKED_KEY } from '../platform/AppLock';
 
@@ -16,9 +18,11 @@ function toneOf(usedPercent: number, normal: string, colors: PaletteColors): str
   return level === 'critical' ? colors.danger : level === 'warning' ? colors.waiting : normal;
 }
 
-// One chip per agent, its tightest window; tapped, every window of every agent in a sheet.
+// 额度 in the 我的 tab, as the Android app's quota rows: one row per agent account, its tightest
+// window as a bar with how much is used and when it resets; tapped, every window of every agent in
+// a sheet.
 @Component
-export struct QuotaStrip {
+export struct QuotaRows {
   @StorageProp(PALETTE_KEY) colors: PaletteColors = currentColors();
   @StorageProp(LOCKED_KEY) locked: boolean = false;
   @Prop usage: AgentUsage[] = [];
@@ -98,47 +102,65 @@ export struct QuotaStrip {
     .backgroundColor(this.colors.bg)
   }
 
-  build() {
-    if (this.shown().length > 0) {
-      Flex({ wrap: FlexWrap.Wrap }) {
-        ForEach(this.shown(), (each: Shown) => {
-          Row({ space: 5 }) {
-            Text(agentName(each.usage.agent))
-              .fontSize(12)
-              .fontColor(this.colors.textMuted)
-              .maxLines(1)
-            Text(percentText(each.window))
-              .fontSize(13)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(toneOf(each.window.usedPercent, this.colors.text, this.colors))
-            if (resetText(each.window, this.now, true).length > 0) {
-              Text(`· ${resetText(each.window, this.now, true)}`)
-                .fontSize(12)
-                .fontColor(this.colors.textMuted)
-                .maxLines(1)
-            }
-          }
-          .height(28)
-          .padding({ left: 10, right: 10 })
-          .margin({ right: Space.sm, bottom: Space.xs })
-          .borderRadius(Radius.pill)
+  @Builder
+  UsageRow(each: Shown, first: boolean) {
+    Column() {
+      RowDivider(first, ROW_PADDING, this.colors.border)
+      Column({ space: 6 }) {
+        Row({ space: Space.sm }) {
+          Text(agentName(each.usage.agent))
+            .fontSize(Type.rowTitle.size)
+            .lineHeight(Type.rowTitle.line)
+            .fontWeight(600)
+            .fontColor(this.colors.text)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+          Text(percentText(each.window))
+            .fontSize(Type.rowTitle.size)
+            .fontWeight(600)
+            .fontColor(toneOf(each.window.usedPercent, this.colors.text, this.colors))
+        }
+        .width('100%')
+        Progress({ value: Math.min(100, Math.max(2, each.window.usedPercent)), total: 100, type: ProgressType.Linear })
+          .color(toneOf(each.window.usedPercent, this.colors.text, this.colors))
           .backgroundColor(this.colors.raised)
-        }, (each: Shown) => `${each.usage.agent}:${each.usage.account}:${each.window.kind}:${each.window.usedPercent}:${each.window.resetsAt ?? ''}:${this.now}`)
+          .style({ strokeWidth: 6 })
+          .width('100%')
+        Text(resetText(each.window, this.now, false).length > 0 ? `${windowName(each.window)} · ${resetText(each.window, this.now, false)}` : windowName(each.window))
+          .fontSize(Type.meta.size)
+          .lineHeight(Type.meta.line)
+          .fontColor(this.colors.text3)
+          .maxLines(1)
       }
       .width('100%')
-      .accessibilityGroup(true)
-      .accessibilityText($r('app.string.quota'))
-      .onClick(() => {
-        this.open = true;
-      })
-      .bindSheet(this.open && !this.locked, this.Cards(), {
-        height: SheetSize.MEDIUM,
-        title: { title: $r('app.string.quota') },
-        backgroundColor: this.colors.bg,
-        onDisappear: () => {
-          this.open = false;
+      .padding({ left: ROW_PADDING, right: ROW_PADDING, top: Space.md, bottom: Space.md })
+    }
+    .width('100%')
+    .stateStyles({ pressed: { .backgroundColor(this.colors.press) }, normal: { .backgroundColor(Color.Transparent) } })
+    .accessibilityGroup(true)
+    .onClick(() => {
+      this.open = true;
+    })
+  }
+
+  @Builder
+  Rows() {
+    ForEach(this.shown(), (each: Shown, index: number) => {
+      this.UsageRow(each, index === 0)
+    }, (each: Shown, index: number) => `${index}:${each.usage.agent}:${each.usage.account}:${each.window.kind}:${each.window.usedPercent}:${each.window.resetsAt ?? ''}:${this.now}`)
+  }
+
+  build() {
+    if (this.shown().length > 0) {
+      Column() {
+        ListGroup({ title: say('quota') }) {
+          this.Rows()
         }
-      })
+      }
+      .bindSheet(this.open && !this.locked, this.Cards(), sheetOptions($r('app.string.quota'), this.colors, true, () => {
+        this.open = false;
+      }))
     }
   }
 }

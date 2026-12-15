@@ -1,4 +1,4 @@
-import { access, chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { access, chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -65,6 +65,53 @@ describe('finding ZCode', () => {
     await executable(app.script)
     const cli = await executable(path.join(root, 'bin', 'zcode'))
     expect(await findZCode(path.join(root, 'bin'), 'darwin', [app])).toEqual({ path: cli, command: cli, leadingArgs: [], env: {} })
+  })
+
+  it.runIf(process.platform !== 'win32')('runs the app itself when zcode on PATH is a link to its Electron binary', async () => {
+    const [app] = desktopRuntimes('darwin', macHome).slice(-1)
+    if (!app) throw new Error('no place for the app')
+    const [realApp] = desktopRuntimes('darwin', await realpath(root)).slice(-1)
+    if (!realApp) throw new Error('no place for the real app')
+    await executable(app.executable, '#!/bin/sh\n')
+    await executable(app.script)
+    await executable(app.builtinProviders)
+    await writeFile(app.infoPlist!, '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>4.2.0</string></dict></plist>')
+    const linked = path.join(root, 'bin', 'zcode')
+    await mkdir(path.dirname(linked), { recursive: true })
+    await symlink(app.executable, linked)
+    expect(await findZCode(path.join(root, 'bin'), 'darwin', [], root, {})).toEqual({
+      path: realApp.script,
+      command: realApp.executable,
+      leadingArgs: [realApp.script],
+      env: { ELECTRON_RUN_AS_NODE: '1', ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: realApp.builtinProviders, ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: path.join(root, '.zcode', 'v2', 'provider_config.json') },
+      infoPlist: realApp.infoPlist
+    })
+  })
+
+  it.runIf(process.platform !== 'win32')('runs a zcode on PATH as is when the app behind it has no runtime', async () => {
+    const [app] = desktopRuntimes('darwin', macHome).slice(-1)
+    if (!app) throw new Error('no place for the app')
+    await executable(app.executable, '#!/bin/sh\n')
+    const linked = path.join(root, 'bin', 'zcode')
+    await mkdir(path.dirname(linked), { recursive: true })
+    await symlink(app.executable, linked)
+    expect(await findZCode(path.join(root, 'bin'), 'darwin', [], root, {})).toEqual({ path: linked, command: linked, leadingArgs: [], env: {} })
+  })
+
+  it.runIf(process.platform === 'darwin')('detects the app behind that link without starting it', async () => {
+    const [app] = desktopRuntimes('darwin', await realpath(root)).slice(-1)
+    if (!app?.infoPlist) throw new Error('no place for the app metadata')
+    const [mac] = desktopRuntimes('darwin', macHome).slice(-1)
+    if (!mac) throw new Error('no place for the app')
+    await executable(mac.executable, '#!/bin/sh\n/usr/bin/touch "$0.started"\n')
+    await executable(mac.script)
+    await executable(mac.builtinProviders)
+    await writeFile(app.infoPlist, '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>4.2.0</string></dict></plist>')
+    const linked = path.join(root, 'bin', 'zcode')
+    await mkdir(path.dirname(linked), { recursive: true })
+    await symlink(mac.executable, linked)
+    expect(await detectZCode(path.join(root, 'bin'), 'darwin', [])).toEqual({ status: 'ok', version: '4.2.0', path: app.script, signedIn: null })
+    await expect(access(`${mac.executable}.started`)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('finds nothing in an app without its runtime and built-in provider file', async () => {

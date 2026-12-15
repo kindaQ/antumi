@@ -1,4 +1,5 @@
 import { parse as parseYaml } from 'yaml'
+import { splitFrontmatter } from './markdown-frontmatter'
 import {
   AgentKind,
   MAX_CODING_RULE_CONTENT_CHARS,
@@ -59,7 +60,6 @@ export type CodingRuleImportResult =
   | { ok: false; error: CodingRuleImportError; sourceName: string | null }
 
 const FRONTMATTER_OPEN = /^---[ \t]*$/
-const FRONTMATTER_CLOSE = /^(?:---|\.\.\.)[ \t]*$/
 const KNOWN_STRIPPED_EXT = /\.(?:md|markdown|mdc|txt|text|docx|html|htm|json|yaml|yml|rst|adoc|org|rules)$/i
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -523,44 +523,6 @@ function convertHtmlToMarkdown(html: string): { title: string | null; markdown: 
 }
 
 // --- Frontmatter, Structured JSON/YAML, and Metadata Extraction ---
-
-function parseFrontmatterYaml(raw: string): unknown {
-  try {
-    return parseYaml(raw, { uniqueKeys: false })
-  } catch {
-    return undefined
-  }
-}
-
-function quotePlainTopLevelValues(raw: string): string {
-  return raw.split('\n').map((line) => {
-    const match = /^([A-Za-z_][\w-]*):[ \t]+(.*?)\s*$/.exec(line)
-    const value = match?.[2] ?? ''
-    if (!match || !value || /^["'[{|>&*!#]/.test(value)) return line
-    return `${match[1]}: ${JSON.stringify(value)}`
-  }).join('\n')
-}
-
-function splitFrontmatter(text: string): { fields: Record<string, unknown>; body: string; emptyFence: boolean } {
-  const empty: Record<string, unknown> = Object.create(null)
-  const lines = text.split('\n')
-  if (!FRONTMATTER_OPEN.test(lines[0] ?? '')) return { fields: empty, body: text, emptyFence: false }
-  const end = lines.findIndex((line, index) => index > 0 && FRONTMATTER_CLOSE.test(line))
-  if (end < 0) return { fields: empty, body: text, emptyFence: false }
-
-  const rawYaml = lines.slice(1, end).join('\n')
-  const body = lines.slice(end + 1).join('\n')
-  if (!rawYaml.trim()) return { fields: empty, body, emptyFence: true }
-
-  const parsed = parseFrontmatterYaml(rawYaml) ?? parseFrontmatterYaml(quotePlainTopLevelValues(rawYaml))
-  if (!isPlainRecord(parsed)) return { fields: empty, body: text, emptyFence: false }
-
-  const fields: Record<string, unknown> = Object.create(null)
-  for (const [key, value] of Object.entries(parsed)) {
-    fields[key.toLowerCase()] = value
-  }
-  return { fields, body, emptyFence: false }
-}
 
 function stringField(fields: Readonly<Record<string, unknown>>, ...keys: string[]): string | null {
   for (const key of keys) {

@@ -44,7 +44,7 @@ export function pullRequestToolsOverCore(withCore: WithCore, conversationId: str
     {
       spec: {
         name: PULL_REQUEST_TOOLS.status,
-        description: '查看这个任务在 GitHub 上的 pull request 或 GitLab 上的 merge request：编号、链接、状态、检查结果、评审意见和最近的评论。任务没有时说明没有。只读。',
+        description: '查看这个任务在 GitHub、GitLab 或 CNB 上的 pull request / merge request：编号、链接、状态、检查结果、评审意见和最近的评论。任务没有时说明没有。只读。',
         inputSchema: { type: 'object', properties: {}, additionalProperties: false },
         annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
       },
@@ -58,7 +58,7 @@ export function pullRequestToolsOverCore(withCore: WithCore, conversationId: str
     {
       spec: {
         name: PULL_REQUEST_TOOLS.create,
-        description: '为这个任务的分支开 pull request（GitHub）或 merge request（GitLab，按 origin 所在的平台）：先提交全部改动，Antumi 会推送分支再创建。title 是标题，body 是说明（写为什么改、行为有什么不同），base 不给就用分支的起点或仓库默认分支，draft 为 true 开草稿；repoPath 只在任务有多个项目时才需要，填项目路径或你所在的工作目录都行。' +
+        description: '为这个任务的分支开 pull request（GitHub、CNB）或 merge request（GitLab，按 origin 所在的平台）：先提交全部改动，Antumi 会推送分支再创建。title 是标题，body 是说明（写为什么改、行为有什么不同），base 不给就用分支的起点或仓库默认分支，draft 为 true 开草稿（CNB 不支持草稿 PR）；repoPath 只在任务有多个项目时才需要，填项目路径或你所在的工作目录都行。' +
           '可能要用户先在对话里确认：返回「等待用户确认」时先停下，等用户同意后再用同样的参数调用一次。分支已经有 PR 或 MR 时返回那个。',
         inputSchema: mcpInputSchema(CreateInput),
         // It does reach the host, but marked so, Codex asks for it as well, and the user answers twice;

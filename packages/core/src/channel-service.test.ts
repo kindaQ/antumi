@@ -53,7 +53,13 @@ describe('ChannelService', () => {
   let handedOut: Map<string, string>
 
   const profile = AgentProfile.parse({ id: '11111111-1111-4111-8111-111111111111', name: '答疑', instructions: '简短回答。', agent: 'claude', audience: 'channels', archivedAt: null, createdAt: 1, updatedAt: 1 })
-  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((resolve) => setTimeout(resolve, 0)) }
+  // Starting a conversation can outlast the timer turns. Queued questions and pending replies
+  // may stay that way by design, so wait only for launches already in progress.
+  const waitForStarts = () => vi.waitFor(() => expect(channels['starting'].size).toBe(0))
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) await new Promise((resolve) => setTimeout(resolve, 0))
+    await waitForStarts()
+  }
   const sent = <T extends CoreToChannelGateway['type']>(type: T) => toGateway.flatMap((message) => (message.type === type ? [message as Extract<CoreToChannelGateway, { type: T }>] : []))
   const posts = () => sent('deliver').filter((message) => message.op === 'post').map((message) => message.text)
   const waitForPicture = () => vi.waitFor(() => {
@@ -162,13 +168,17 @@ describe('ChannelService', () => {
     fromGateway({ type: 'state', channelId: channel.id, state: 'connected', error: null, tenant: 'T1', tenantName: 'Acme', botUserId: 'B1' })
   })
 
-  afterEach(() => {
+  afterEach(async () => {
     channels.stop()
-    store.close()
-    projects.close()
-    conversationStore.close()
-    tasks.close()
-    rmSync(root, { recursive: true, force: true })
+    try {
+      await waitForStarts()
+    } finally {
+      store.close()
+      projects.close()
+      conversationStore.close()
+      tasks.close()
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   const wecomInput = {

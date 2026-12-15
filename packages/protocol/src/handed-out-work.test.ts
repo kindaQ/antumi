@@ -45,6 +45,11 @@ describe('what a conversation handed out', () => {
     expect([running?.sentBack, review?.sentBack, older?.sentBack, done?.sentBack]).toEqual(['再加一个 sub(a, b)', '再加一个 sub(a, b)', undefined, undefined])
   })
 
+  it('shows an accepted team as completed with nothing left to review', () => {
+    const teams = [{ ...teamCall('review'), completed: true }]
+    expect(handedOutItems({ teams })).toMatchObject([{ state: 'completed', waits: 'ended' }])
+  })
+
   it('reads a team that waits or is paused as waiting on the user', () => {
     const [awaiting, paused, review] = handedOutItems({ teams: [teamCall('awaiting'), teamCall('paused'), teamCall('review')] })
     expect([awaiting?.waits, paused?.waits, review?.waits]).toEqual(['owner', 'owner', 'review'])

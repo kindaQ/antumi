@@ -4,6 +4,8 @@ import { existsSync } from 'node:fs'
 import { readFile, mkdir, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
+import { copyHistorySettings, prepareIsolatedHistoryHome } from '../isolated-history'
+import { dshHome } from './dsh-transcripts'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { createHash } from 'node:crypto'
@@ -14,6 +16,7 @@ import { findOnPath } from '../../environment-check'
 import { Rejection } from '../../rejection'
 import { AcpDriver } from '../acp/acp-driver'
 import { probeChatCatalog } from '../../chat-catalog'
+import { redactReport } from '../../chat-start-report'
 import type { AgentDetection, AgentStage } from '../agent-adapter'
 import { dshDialect } from './dsh-dialect'
 import { DSH_PROVIDER_ENV, dshCommand } from './dsh-command'
@@ -121,7 +124,7 @@ export function bundledDsh(): string {
   return existsSync(packaged) ? packaged : fileURLToPath(new URL('../../../../dsh-runtime/dist/runtime.tgz', import.meta.url))
 }
 
-export async function prepareDshProfile(command: string, bundle = bundledDsh(), home = process.env.DSH_HOME || path.join(homedir(), '.dsh')): Promise<void> {
+export async function prepareDshProfile(command: string, bundle = bundledDsh(), home = dshHome()): Promise<void> {
   const hash = createHash('sha256').update(await readFile(bundle).catch(() => { throw new Rejection('dsh-runtime-missing', 'DeepSeek Harness 运行时插件缺失，请重新构建或安装 Antumi') })).digest('hex')
   const key = `${home}:${hash}`
   const pending = prepares.get(key)
@@ -139,11 +142,20 @@ export async function prepareDshProfile(command: string, bundle = bundledDsh(), 
     if (existsSync(installed)) await run('remove', '@antumi/dsh-runtime').catch(() => {})
     try {
       await run('add', bundle)
-    } catch {
-      throw new Rejection('dsh-runtime-install-failed', 'DeepSeek Harness 运行时准备失败，请检查网络和 pnpm 后重试；已有配置已保留')
+      const manifest = z.looseObject({ name: z.literal('@antumi/dsh-runtime') }).safeParse(JSON.parse(await readFile(installed, 'utf8')))
+      if (!manifest.success) throw new Error('Invalid @antumi/dsh-runtime package manifest')
+    } catch (error) {
+      const output = error instanceof Error && 'stderr' in error
+        ? [error.stderr, 'stdout' in error ? error.stdout : undefined]
+            .filter((value): value is string => typeof value === 'string' && value.trim() !== '')
+            .join('\n').trim()
+        : ''
+      const detail = redactReport(output || (error instanceof Error ? error.message : String(error)), homedir())
+      if (/\bERR_PNPM_UNEXPECTED_STORE\b/.test(detail)) {
+        throw new Rejection('dsh-pnpm-store-mismatch', 'pnpm 存储不匹配。退出 Antumi 和相关 DeepSeek Harness 会话，将下列目录改名备份，再打开 Antumi 重新验证本机模型', [path.join(profile, 'node_modules'), detail.slice(-4000)].join('\n\n'))
+      }
+      throw new Rejection('dsh-runtime-install-failed', 'DeepSeek Harness 运行时准备失败', detail.slice(-4000))
     }
-    const manifest = z.looseObject({ name: z.literal('@antumi/dsh-runtime') }).safeParse(JSON.parse(await readFile(installed, 'utf8')))
-    if (!manifest.success) throw new Rejection('dsh-runtime-install-failed', 'DeepSeek Harness 未能安装 Antumi 运行时插件，请重试')
     await writeFile(marker, hash, { mode: 0o600 })
   })()
   prepares.set(key, preparation)
@@ -164,19 +176,36 @@ export function dshOverlay(useAntumiProvider: boolean): string {
   return useAntumiProvider ? DSH_SKILLS_OVERLAY + DSH_PROVIDER_OVERLAY : DSH_SKILLS_OVERLAY
 }
 
-export async function prepareDsh(stage: AgentStage, useAntumiProvider: boolean): Promise<{ command: string; args: string[] }> {
+async function prepareDshHistory(sessionsRoot: string): Promise<string> {
+  const home = await prepareIsolatedHistoryHome(sessionsRoot, 'dsh')
+  await copyHistorySettings(dshHome(), home, ['.credentials.yaml', '.env', 'cordis.patch.yml', 'AGENTS.md'])
+  return home
+}
+
+export async function prepareDsh(stage: AgentStage, useAntumiProvider: boolean, isolatedHistory = false) {
   const command = await requireDsh()
-  await prepareDshProfile(command)
+  const home = isolatedHistory ? await prepareDshHistory(stage.sessionsRoot) : path.resolve(dshHome())
+  await prepareDshProfile(command, undefined, home)
   const directory = path.join(stage.sessionsRoot, stage.conversationId, 'dsh')
   await mkdir(directory, { recursive: true, mode: 0o700 })
   const overlay = path.join(directory, `overlay-${stage.stageId}.yml`)
   await writeFile(overlay, dshOverlay(useAntumiProvider), { mode: 0o600 })
-  return { command, args: ['--patch', overlay] }
+  return { command, args: ['--patch', overlay], env: { DSH_HOME: home } }
 }
 
-export async function dshCatalog(cwd: string): Promise<ChatCatalog | null> {
+export async function dshCatalog(cwd: string, _account?: unknown, isolatedHistory = false): Promise<ChatCatalog | null> {
   const command = await requireDsh()
-  await prepareDshProfile(command)
-  const launch = dshCommand({ providerSessionId: null, resume: false, handoffPath: null, extraProjects: [] })
-  return probeChatCatalog(new AcpDriver(dshDialect, 'catalog', { cwd, extraDirs: [], resume: null }, true), { ...launch, command }, cwd, undefined, 'dsh')
+  const home = isolatedHistory ? await prepareDshHistory(cwd) : path.resolve(dshHome())
+  try {
+    await prepareDshProfile(command, undefined, home)
+    const launch = dshCommand({ providerSessionId: null, resume: false, handoffPath: null, extraProjects: [] })
+    return await probeChatCatalog(new AcpDriver(dshDialect, 'catalog', { cwd, extraDirs: [], resume: null }, true), { ...launch, command, env: { ...launch.env, DSH_HOME: home } }, cwd, undefined, 'dsh')
+  } catch (error) {
+    if (!(error instanceof Rejection)) throw error
+    const config = path.join(home, 'profiles', 'antumi', 'cordis.patch.yml')
+    const missingKey = error.reason === 'chat-catalog-failed' && /\b(?:no|missing) API key\b/i.test(error.message)
+    const reason = error.reason === 'chat-catalog-empty' ? 'dsh-catalog-empty' : missingKey ? 'dsh-catalog-no-api-key' : error.reason
+    const output = redactReport([missingKey ? error.message : '', error.detail].filter(Boolean).join('\n\n'), homedir())
+    throw new Rejection(reason, missingKey ? '' : redactReport(error.message, homedir()), [config, output].filter(Boolean).join('\n\n'))
+  }
 }

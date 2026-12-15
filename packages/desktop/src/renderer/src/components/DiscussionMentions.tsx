@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode,
 import type { DiscussionMember } from '@antumi/protocol'
 import { EVERYONE, mentionChoices, mentionQuery } from '../discussions'
 import { agentLabel } from '../labels'
+import { ProfileAvatar } from './AgentAvatar'
 import { AgentIcon } from './icons'
 
 type Choice = DiscussionMember | typeof EVERYONE
@@ -28,7 +29,9 @@ function MentionOption({ choice, id, active, onHover, onPick }: { choice: Choice
       }}
       onClick={onPick}
     >
-      <span className="discussion-mention-mark" aria-hidden="true">{everyone ? '@' : <AgentIcon agent={choice.agent} />}</span>
+      <span className="discussion-mention-mark" aria-hidden="true">{everyone ? '@' : choice.profileId
+        ? <ProfileAvatar profile={{ id: choice.profileId, agent: choice.agent }} />
+        : <AgentIcon agent={choice.agent} />}</span>
       <span className="chat-command-option-name">{everyone ? t('discussions.everyone') : choice.name}</span>
       <span className="chat-command-option-description">
         {everyone ? t('DiscussionMentions.askEveryMemberToAnswerNow') : choice.status !== 'idle' ? t('DiscussionMentions.stillSpeaking') : t('DiscussionMentions.askOnlyThem', { value1: choice.model ?? agentLabel(choice.agent) })}

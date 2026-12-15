@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { RESERVED_MCP_SERVER_NAME } from '@antumi/protocol'
+import { antigravityProviderError, antigravityToolFailureError, RESERVED_MCP_SERVER_NAME } from '@antumi/protocol'
 import type { AcpDialect } from '../acp/acp-dialect'
 import { AntigravityTodos } from './antigravity-todos'
 
@@ -60,12 +60,15 @@ export const antigravityDialect: AcpDialect = {
   modes: { ask: 'default', acceptEdits: 'auto_edit', bypass: 'yolo' },
   readOnlyMode: 'ask',
   authMethod: 'oauth-personal',
+  outputIncludesThought: true,
   normalizePath: normalizeAntigravityPath,
   // Keep command and file cards readable across managed-acp's input and title wrappers.
   toolInput: (rawInput, context) => rawInput === undefined ? undefined : commandInput(rawInput) ?? fileInput(rawInput, context.locations) ?? rawInput,
   toolTitle: (rawInput, context) => (context.name === 'commandExecution' ? commandInput(rawInput)?.command : fileTool(context.name, context.kind) ? filePathOf(rawInput, context.locations) : null) ?? previousTitle(context),
   toolDescription,
   toolOutput,
+  providerError: (text) => antigravityProviderError(text, 'zh-CN', 'managed-acp'),
+  toolRuntimeError: (rawOutput) => antigravityToolFailureError(rawOutput, 'zh-CN', 'managed-acp'),
   // Its session takes no additional directories.
   startNote: (options) => options.extraDirs.length ? `此会话还包含以下项目，请按绝对路径访问；命令分别指定各项目的工作目录：\n${options.extraDirs.map((dir) => `- ${dir}`).join('\n')}` : null
 }
@@ -79,6 +82,7 @@ export const antigravityAgyCliDialect: AcpDialect = {
   steer: { method: 'session/prompt', key: 'prompt', mode: 'takeover', outcome: () => null },
   preferResume: true,
   authMethod: 'oauth-personal',
+  outputIncludesThought: true,
   isSessionLostError: (message) => /conversation not found|invalid session|session.*not found|does not exist|failed to read session/i.test(message),
   createTodos: () => new AntigravityTodos(),
   formQuestions: true,
@@ -141,6 +145,8 @@ export const antigravityAgyCliDialect: AcpDialect = {
   },
   toolDescription,
   toolOutput,
+  providerError: (text) => antigravityProviderError(text, 'zh-CN', 'agy-cli'),
+  toolRuntimeError: (rawOutput) => antigravityToolFailureError(rawOutput, 'zh-CN', 'agy-cli'),
   startNote: antigravityDialect.startNote
 }
 

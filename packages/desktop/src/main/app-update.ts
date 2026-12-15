@@ -176,7 +176,7 @@ export class AppUpdater {
     const asset = release && installerFor(release, this.options.platform, this.options.arch, this.options.linuxPackage)
     if (!release || !asset || this.busy() || this.state.status === 'checking' || !this.state.canInstall) return
     // A dialog can outlive a check or retry in another window. Its consent covers only the shown sessions.
-    if (confirmed && (this.options.platform !== 'win32' || this.state.status !== 'error' || this.state.error !== 'agents-running'
+    if (confirmed && ((this.options.platform !== 'win32' && this.options.platform !== 'darwin') || this.state.status !== 'error' || this.state.error !== 'agents-running'
       || !this.hasDownload(asset) || !confirmed.length || confirmed.length !== this.state.blockers.length
       || this.state.blockers.some((b) => !confirmed.includes(b.sessionId)))) return
     try {

@@ -91,7 +91,9 @@ export function findTodoChatTool(
   )
   if (exactAtCreation) return { kind: 'found', tool: exactAtCreation }
 
-  const earliestAt = items.reduce((min, item) => Math.min(min, item.at), Infinity)
+  // Truncated pages keep earlier `state` metadata whose `at` is fixed to the stage start; ignore
+  // those so paging back to older todo creations is not short-circuited.
+  const earliestAt = items.reduce((min, item) => (item.kind === 'state' ? min : Math.min(min, item.at)), Infinity)
   if (hasOlder && earliestAt > target.createdAt - CREATION_BEFORE_MS) {
     return { kind: 'load-older' }
   }

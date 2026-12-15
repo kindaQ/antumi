@@ -350,6 +350,27 @@ describe('TerminalService', () => {
     expect(didExit).toHaveBeenCalledWith(130)
   })
 
+  it('stops a deleted conversation\'s commands and drops their tabs, leaving other conversations\' alone', async () => {
+    const server = await service.run('conv-1', root, 'pnpm dev')
+    const finished = await service.run('conv-1', root, 'pnpm test')
+    const other = await service.run('conv-2', root, 'pnpm dev')
+    service.handleExit(finished.sessionId, 0)
+    const closing = service.closeForConversation('conv-1')
+    await expect.poll(() => daemon.killed).toEqual([server.sessionId])
+    daemon.exited.set(server.sessionId, 130)
+    await closing
+    expect(service.list()).toEqual([expect.objectContaining({ id: other.id, exited: false })])
+    expect(daemon.released.sort()).toEqual([server.sessionId, finished.sessionId].sort())
+  })
+
+  it('keeps the tab of a command that would not stop', async () => {
+    const run = await service.run('conv-1', root, 'pnpm dev')
+    vi.spyOn(daemon, 'request').mockRejectedValueOnce(new Error('kill failed'))
+    await expect(service.closeForConversation('conv-1')).rejects.toThrow('kill failed')
+    expect(service.list()).toEqual([expect.objectContaining({ id: run.id, exited: false })])
+    expect(daemon.released).toEqual([])
+  })
+
   it('keeps an agent\'s finished command while the daemon still holds it', async () => {
     const run = await service.run('conv-1', root, 'pnpm test')
     service.reconcile([{ sessionId: run.sessionId, exited: true, exitCode: 1 }])

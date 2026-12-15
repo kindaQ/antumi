@@ -3,6 +3,7 @@ import { checkMove, shortTaskId, type AgentKind, type Task, type TaskStatus } fr
 import type { Preferences } from './preferences'
 
 export type TaskSort = Preferences['taskSort']
+export type BoardView = Preferences['taskBoardView']
 
 // What the board is narrowed to; null shows every project or agent. `profile`: one saved agent's
 // tasks, by its id, rather than all that run on its agent.
@@ -22,11 +23,10 @@ const COMPARE: Record<TaskSort, (a: Task, b: Task) => number> = {
   title: (a, b) => a.title.localeCompare(b.title, getLocale())
 }
 
-// A card may only be dropped where the status rules allow a manual move. The board
-// asks protocol rather than encoding the transitions a second time.
-export function canDropOn(tasks: Readonly<Record<string, Task>>, id: string, target: TaskStatus): boolean {
+// Dragging changes status only. A cell in a different project is never a drop target.
+export function canDropOn(tasks: Readonly<Record<string, Task>>, id: string, target: TaskStatus, lane?: string | null): boolean {
   const task = tasks[id]
-  return task !== undefined && checkMove(task, target) === null
+  return task !== undefined && (lane === undefined || lane === (task.repos[0]?.path ?? null)) && checkMove(task, target) === null
 }
 
 // By title, issue key or the start of the task id, ignoring case.
@@ -42,15 +42,34 @@ export function matchesFilter(task: Task, filter: BoardFilter): boolean {
     && (filter.profile == null || task.profileId === filter.profile)
 }
 
-// One column per status, in the order work moves; done cut to its latest unless all are asked for.
-export function boardColumns(tasks: readonly Task[], filter: BoardFilter, sort: TaskSort, options: { abandoned: boolean; allDone: boolean }): BoardColumn[] {
-  const shown = tasks.filter((task) => matchesFilter(task, filter)).sort(COMPARE[sort])
+// Cut done tasks once, before grouping, so every view shows the same tasks in the chosen order.
+export function boardTasks(tasks: readonly Task[], filter: BoardFilter, sort: TaskSort, options: { abandoned: boolean; allDone: boolean }) {
   const statuses = options.abandoned ? [...COLUMNS, 'abandoned' as const] : COLUMNS
-  return statuses.map((status) => {
-    const all = shown.filter((task) => task.status === status)
-    const cut = status === 'done' && !options.allDone
-    return { status, tasks: cut ? all.slice(0, DONE_SHOWN) : all, total: all.length }
+  const shown = tasks.filter((task) => statuses.includes(task.status) && matchesFilter(task, filter)).sort(COMPARE[sort])
+  let done = 0
+  const rows = shown.filter((task) => {
+    if (task.status !== 'done') return true
+    done++
+    return options.allDone || done <= DONE_SHOWN
   })
+  const columns = statuses.map((status) => {
+    const tasks = rows.filter((task) => task.status === status)
+    return { status, tasks, total: status === 'done' ? done : tasks.length }
+  })
+  return { columns, rows, hidden: shown.length - rows.length }
+}
+
+// A task can span projects, but belongs to exactly one lane, even with no project yet.
+export function boardLanes(rows: readonly Task[]) {
+  const lanes = new Map<string | null, Partial<Record<TaskStatus, Task[]>>>()
+  for (const task of rows) {
+    const project = task.repos[0]?.path ?? null
+    const lane = lanes.get(project) ?? {}
+    const cell = lane[task.status] ??= []
+    cell.push(task)
+    lanes.set(project, lane)
+  }
+  return [...lanes]
 }
 
 // Every project a task works in, for the filter: the ones with the most tasks first.

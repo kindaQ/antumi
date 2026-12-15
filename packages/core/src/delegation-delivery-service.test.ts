@@ -50,6 +50,13 @@ describe('durable delegation result delivery', () => {
     delivery = openDelivery()
   })
   afterEach(async () => { await delivery.close(); tasks.close(); rmSync(root, { recursive: true, force: true }) })
+  it('sees pending results before the batch exists and clears them after delivery', async () => {
+    entries = [result('agent')]
+    expect(delivery.hasPending(parent.id)).toBe(true)
+    delivery.tick()
+    await expect.poll(() => delivery.hasPending(parent.id)).toBe(false)
+    expect(accepted.size).toBe(1)
+  })
   it('tells a caller what the user said sending a task back as a sentence, without the result field naming it', async () => {
     await delivery.close()
     delivery = openDelivery()
@@ -227,6 +234,29 @@ describe('durable delegation result delivery', () => {
     } finally { error.mockRestore() }
   })
 
+  it('waits out a provider route that is still coming down without counting it', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      parent.sessionId = null
+      entries = [result('squad')]
+      const resume = vi.fn(async () => { throw new Rejection('provider-route-busy') })
+      chats.resumeDelegation = resume
+      delivery.tick()
+      await expect.poll(() => resume.mock.calls.length).toBe(1)
+      // Each pass retries two seconds later, uncounted, and the result waits on without pausing.
+      for (let pass = 0; pass < 5; pass++) {
+        now += 2_000
+        delivery.tick()
+        await expect.poll(() => resume.mock.calls.length).toBe(pass + 2)
+      }
+      expect(delivery.status(parent.id)).toBeNull()
+      chats.resumeDelegation = async () => { parent.sessionId = 'restored'; return parent }
+      now += 2_000
+      delivery.tick()
+      await expect.poll(() => accepted.size).toBe(1)
+    } finally { error.mockRestore() }
+  })
+
   it('preserves an uncertain batch without relaunching, then acknowledges a late receipt', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
@@ -327,5 +357,58 @@ describe('durable delegation result delivery', () => {
       vi.useRealTimers()
       error.mockRestore()
     }
+  })
+
+  it('reports waiting writers without polling and delivers immediately once they release', async () => {
+    const changed = vi.fn<(id: string) => void>()
+    let blockers = [{ name: 'Developer', roots: [path.join(root, 'project-b')] }]
+    await delivery.close()
+    delivery = new DelegationDeliveryService(path.join(root, 'antumi.db'), chats, changed, () => now)
+    delivery.register({ ...source('agent'), writingBlockers: () => blockers })
+    const entry = result('agent')
+    entries = [entry]
+
+    delivery.tick()
+    await expect.poll(() => delivery.waitingStatus(parent.id)).toEqual({
+      callIds: [entry.key],
+      reason: 'agent-call-writing',
+      writers: [{ name: 'Developer', roots: [path.join(root, 'project-b')] }]
+    })
+    expect(accepted.size).toBe(0)
+    expect(chats.send).not.toHaveBeenCalled()
+    expect(changed).toHaveBeenCalledTimes(1)
+
+    // Another tick with the same blockers does not broadcast redundantly or retry send.
+    delivery.tick()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(changed).toHaveBeenCalledTimes(1)
+    expect(chats.send).not.toHaveBeenCalled()
+
+    // Once the overlapping writer finishes, the next tick clears waiting and delivers immediately.
+    blockers = []
+    delivery.tick()
+    await expect.poll(() => accepted.size).toBe(1)
+    expect(delivery.waitingStatus(parent.id)).toBeNull()
+    expect(entries).toEqual([])
+  })
+
+  it('clears waiting status when pending results are read elsewhere before writers finish', async () => {
+    const changed = vi.fn<(id: string) => void>()
+    await delivery.close()
+    delivery = new DelegationDeliveryService(path.join(root, 'antumi.db'), chats, changed, () => now)
+    delivery.register({
+      ...source('agent'),
+      parents: () => entries.length ? [parent.id] : [],
+      writingBlockers: () => [{ name: 'Developer', roots: [path.join(root, 'project-b')] }]
+    })
+    entries = [result('agent')]
+
+    delivery.tick()
+    await expect.poll(() => delivery.waitingStatus(parent.id)?.reason).toBe('agent-call-writing')
+
+    // Simulates the parent reading status explicitly so no pending entries remain.
+    entries = []
+    delivery.tick()
+    await expect.poll(() => delivery.waitingStatus(parent.id)).toBeNull()
   })
 })

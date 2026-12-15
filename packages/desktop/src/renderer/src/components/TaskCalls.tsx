@@ -4,6 +4,7 @@ import { perform, selectTask, useCore } from '../core-store'
 import { useTaskCalls, tasksToReview, reviewFocus } from '../task-calls'
 import { t } from '../i18n'
 import { AgentCallQuestions } from './AgentCallQuestions'
+import { ProfileAvatar } from './AgentAvatar'
 import { AgentIcon, BoardIcon, ChevronDownIcon } from './icons'
 import { Spinner } from './Spinner'
 import { DelegationDelivery } from './DelegationDelivery'
@@ -15,6 +16,10 @@ const STATE = {
   queued: 'HandedOutTasks.queued', starting: 'HandedOutTasks.starting', running: 'HandedOutTasks.running', awaiting: 'HandedOutTasks.awaiting',
   review: 'HandedOutTasks.review', done: 'HandedOutTasks.done', failed: 'HandedOutTasks.failed', cancelled: 'HandedOutTasks.cancelled'
 } as const
+
+function TaskCallAvatar({ call }: { call: Pick<TaskCall, 'profileId' | 'agent'> }) {
+  return call.profileId ? <ProfileAvatar profile={{ id: call.profileId, agent: call.agent }} /> : <AgentIcon agent={call.agent} />
+}
 
 // A board task the conversation handed out: beside its dispatch in the chat, and on its record in
 // the inspector (detail), where its brief and result read in full.
@@ -39,7 +44,7 @@ export function TaskCallCard({ call, detail = false }: { call: TaskCall; detail?
       <span className="chat-delegation-heading"><BoardIcon />{t('HandedOutTasks.title')}</span>
       <span className="chat-delegation-state" role="status">{working && <Spinner label={t(STATE[call.state])} />}{t(STATE[call.state])}</span>
     </header>
-    <div className="chat-delegation-recipient"><span className="chat-delegation-avatar"><AgentIcon agent={call.agent} /></span><strong>{call.name}</strong>{call.plan && <span className="chat-delegation-badge">{t('HandedOutTasks.planFirst')}</span>}</div>
+    <div className="chat-delegation-recipient"><span className="chat-delegation-avatar"><TaskCallAvatar call={call} /></span><strong>{call.name}</strong>{call.plan && <span className="chat-delegation-badge">{t('HandedOutTasks.planFirst')}</span>}</div>
     <p className="chat-delegation-goal" title={call.brief}>{call.title}</p>
     <AgentCallQuestions call={call} name={call.name} />
     {call.error && <p className="chat-delegation-error">{call.error}</p>}
@@ -48,7 +53,7 @@ export function TaskCallCard({ call, detail = false }: { call: TaskCall; detail?
     <footer className="chat-delegation-footer"><div className="chat-delegation-actions">{actions}</div></footer>
   </article>
   return <article ref={record} className="delegation-record" data-focused={focused || undefined} data-task-call-id={call.id}>
-    <div className="delegation-record-head"><AgentIcon agent={call.agent} /><strong>{call.name}</strong><span className="delegation-status" data-state={call.state}>{t(STATE[call.state])}</span></div>
+    <div className="delegation-record-head"><TaskCallAvatar call={call} /><strong title={call.name}>{call.name}</strong><span className="delegation-status" data-state={call.state}>{t(STATE[call.state])}</span></div>
     <details className="delegation-instruction"><summary title={call.brief}>{call.title}</summary><p>{call.brief}</p></details>
     {call.result && <details className="delegation-result" open={focused || undefined}><summary>{t('AgentProfiles.result')}</summary><p>{call.result}</p></details>}
     <AgentCallQuestions call={call} name={call.name} all />
@@ -87,7 +92,7 @@ export function TaskReviews({ conversation }: { conversation: Conversation }) {
       {listing && <ul className="task-reviews-list">
         {others.map(({ call }) => <li key={call.id}>
           <button type="button" className="task-reviews-pick" onClick={() => { setPicked(call.id); setListing(others.length > 1) }}>
-            <AgentIcon agent={call.agent} /><span>{call.title}</span>
+            <TaskCallAvatar call={call} /><span>{call.title}</span>
           </button>
         </li>)}
       </ul>}
@@ -115,7 +120,7 @@ function TaskReview({ call, acceptable }: { call: TaskCall; acceptable: boolean 
   const summary = call.result?.split('\n').find((line) => line.trim()) ?? ''
   return <article className="task-review" data-task-call-id={call.id}>
     <header className="task-review-head">
-      <span className="task-review-who"><AgentIcon agent={call.agent} />{t('HandedOutTasks.backForReview', { name: call.name })}</span>
+      <span className="task-review-who"><TaskCallAvatar call={call} />{t('HandedOutTasks.backForReview', { name: call.name })}</span>
       <button type="button" className="link-button" onClick={() => selectTask(call.taskId)}>{t('HandedOutTasks.openTask')}</button>
     </header>
     <p className="task-review-title">{call.title}</p>

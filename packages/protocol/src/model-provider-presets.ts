@@ -44,6 +44,7 @@ const ARK_NOTES = [
 
 const GLM_MODELS: readonly ProviderModel[] = [
   model('glm-5.3', 1_000_000, { reasoningSummaries: true }),
+  model('glm-5.4', 1_000_000, { reasoningSummaries: true }),
   model('glm-5.3-flash', 1_000_000, { reasoningSummaries: true })
 ]
 const GLM_NOTES = [

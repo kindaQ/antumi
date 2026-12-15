@@ -156,12 +156,22 @@ export async function requireCursorCli(): Promise<string> {
   const pathEnv = process.env.PATH ?? ''
   const last = located.get(`${process.platform}:${pathEnv}`)
   const command = last && Date.now() - last.at < FRESH_MS && await stat(last.command).then(() => true, () => false) ? last.command : await findCursorCli(pathEnv)
+  const compatible = await requireCompatibleCursorCli(command)
+  const seen = signIns.get(compatible)
+  const known = seen && Date.now() - seen.at < FRESH_MS ? seen.signedIn : null
+  if (known !== true && await cursorSignedIn(compatible) === false) throw new Rejection('cursor-signed-out', '请在终端运行 agent login，登录 Cursor 后重试')
+  return compatible
+}
+
+async function requireCompatibleCursorCli(command: string | null): Promise<string> {
   if (!command) throw new Rejection('cursor-cli-missing', '未找到 Cursor CLI，请安装后重新检测')
   if (!(await cursorCliInfo(command)).compatible) throw new Rejection('cursor-upgrade-required', '请升级 Cursor CLI，Antumi 需要支持 ACP 的版本')
-  const seen = signIns.get(command)
-  const known = seen && Date.now() - seen.at < FRESH_MS ? seen.signedIn : null
-  if (known !== true && await cursorSignedIn(command) === false) throw new Rejection('cursor-signed-out', '请在终端运行 agent login，登录 Cursor 后重试')
   return command
+}
+
+export async function cursorLoginCommand(): Promise<{ command: string; args: string[] }> {
+  const command = await requireCompatibleCursorCli(await findCursorCli())
+  return { command, args: ['login'] }
 }
 
 export async function cursorSignedIn(command: string, platform = process.platform): Promise<boolean | null> {

@@ -11,6 +11,8 @@ export type TodoOwner = z.infer<typeof TodoOwner>
 
 export const MAX_TODO_GROUPS = 50
 export const MAX_TODO_ITEMS = 30
+// Exceeds one conversation's maximum (MAX_TODO_GROUPS * MAX_TODO_ITEMS) so a single session never splits.
+export const MAX_TODO_BATCH_ITEMS = 2000
 
 export const TodoTitle = z.string().trim().min(1).max(120)
 export const TodoText = z.string().trim().min(1).max(500)
@@ -38,6 +40,18 @@ export const TodoGroup = z.object({
 export type TodoGroup = z.infer<typeof TodoGroup>
 
 export const TodoList = z.array(TodoGroup).max(MAX_TODO_GROUPS)
+
+export const TodoBatchTarget = z.object({
+  conversationId: z.string(),
+  groupId: z.string(),
+  itemId: z.string()
+})
+export type TodoBatchTarget = z.infer<typeof TodoBatchTarget>
+
+export const TodoBatchFailure = TodoBatchTarget.extend({
+  reason: z.string()
+})
+export type TodoBatchFailure = z.infer<typeof TodoBatchFailure>
 
 export function todoGroupDone(group: Pick<TodoGroup, 'items'>): boolean {
   return group.items.length > 0 && group.items.every((item) => item.done)

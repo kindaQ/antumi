@@ -3,10 +3,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { linkShared, type SharedEntry } from '../../agent-account-home'
 import type { AccountSupport } from '../agent-adapter'
+import { codebuddyBrowserSignIn } from './codebuddy-signin'
 import { codebuddyHome } from './codebuddy-transcripts'
 
 // Its sign-in is not in its config folder but one for the whole machine, in its data folder: so
-// the accounts added beside the user's own are API keys, each in a config folder of its own.
+// the accounts added beside the user's own are API keys or browser sign-ins Antumi holds, each in
+// a config folder of its own.
 export function codebuddyAuthDir(platform: NodeJS.Platform = process.platform, home = os.homedir()): string {
   const data = platform === 'darwin' ? path.join(home, 'Library', 'Application Support')
     : platform === 'win32' ? path.join(home, 'AppData', 'Local')
@@ -45,5 +47,15 @@ export const codebuddyAccounts: AccountSupport = {
   logout: [],
   signInFolder: true,
   // Set even when empty: a variable the user's shell left would otherwise pick the edition.
-  keys: (apiKey, edition) => ({ CODEBUDDY_API_KEY: apiKey, CODEBUDDY_INTERNET_ENVIRONMENT: EDITION_ENV[edition] ?? '' })
+  keys: (apiKey, edition) => ({ CODEBUDDY_API_KEY: apiKey, CODEBUDDY_INTERNET_ENVIRONMENT: EDITION_ENV[edition] ?? '' }),
+  browserSignIn: codebuddyBrowserSignIn,
+  // A browser sign-in runs as the CLI's own hand-over of a login does: the access token, no key. Only who the login was made as goes
+  // in the headers (the CLI would say `anonymous`); the CLI sends its own client headers.
+  loginToken: (accessToken, edition, headers) => ({
+    CODEBUDDY_AUTH_TOKEN: accessToken,
+    CODEBUDDY_API_KEY: '',
+    CODEBUDDY_API_KEY_DISABLED: '1',
+    CODEBUDDY_INTERNET_ENVIRONMENT: EDITION_ENV[edition] ?? '',
+    CODEBUDDY_CUSTOM_HEADERS: Object.entries(headers).filter(([name]) => /^x-(user-id|enterprise-id|tenant-id)$/i.test(name)).map(([name, value]) => `${name}: ${value}`).join('\n')
+  })
 }

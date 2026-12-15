@@ -10,6 +10,8 @@ import type { AgentDetection } from '../agent-adapter'
 import { AcpDriver } from '../acp/acp-driver'
 import { codebuddyDialect } from './codebuddy-dialect'
 import { codebuddyAuthDir, codebuddySignedIn } from './codebuddy-account'
+import { prepareCodebuddyHistory } from './codebuddy-history'
+import { codebuddyHome } from './codebuddy-transcripts'
 
 const execute = promisify(execFile)
 
@@ -37,8 +39,11 @@ export async function requireCodebuddy(): Promise<string> {
   return command
 }
 
-export async function codebuddyCatalog(cwd: string): Promise<ChatCatalog | null> {
-  return probeChatCatalog(new AcpDriver(codebuddyDialect, 'catalog', { cwd, extraDirs: [], resume: null }), { command: await requireCodebuddy(), args: ['--acp'] }, cwd, undefined, 'codebuddy')
+export async function codebuddyCatalog(cwd: string, account?: { id: string; env?: Record<string, string> }, isolatedHistory = false): Promise<ChatCatalog | null> {
+  const env = isolatedHistory
+    ? { ...account?.env, ...await prepareCodebuddyHistory(cwd, 'codebuddy', account?.env?.CODEBUDDY_CONFIG_DIR ?? codebuddyHome(), account?.id ?? 'default') }
+    : undefined
+  return probeChatCatalog(new AcpDriver(codebuddyDialect, 'catalog', { cwd, extraDirs: [], resume: null }), { command: await requireCodebuddy(), args: ['--acp'], ...(env ? { env } : {}) }, cwd, undefined, 'codebuddy')
 }
 
 export function codebuddyInstallation(platform: NodeJS.Platform): AgentCliInstallation {

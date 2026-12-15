@@ -1,6 +1,5 @@
-import type { AgentKind, AgentProfileAvatar } from '@antumi/protocol'
+import { agentAvatarUri, type AgentKind, type AgentProfileAvatar } from '@antumi/protocol'
 import { useCore } from '../core-store'
-import { agentAvatarUri } from './agent-mascots'
 import { AgentIcon } from './icons'
 
 // A face as given: the editor shows a reroll before it is saved. An <img>, so one face's SVG ids
@@ -17,9 +16,13 @@ export function AgentAvatar({ id }: { id: string }) {
   return <MascotAvatar id={id} avatar={avatar} />
 }
 
+export function useSavedProfile(id: string | null | undefined): boolean {
+  return useCore((s) => Boolean(id && s.agentProfiles[id]))
+}
+
 // The face of an agent the user saved; a direct call runs as a stand-in profile with a fresh id
 // each time, which has no face of its own, so it keeps its agent's logo.
 export function ProfileAvatar({ profile }: { profile: { id: string; agent: AgentKind } }) {
-  const saved = useCore((s) => Boolean(s.agentProfiles[profile.id]))
+  const saved = useSavedProfile(profile.id)
   return saved ? <AgentAvatar id={profile.id} /> : <AgentIcon agent={profile.agent} />
 }

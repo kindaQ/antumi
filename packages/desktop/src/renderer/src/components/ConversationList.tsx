@@ -26,13 +26,16 @@ import { beginHandoff, ConversationContextMenu, newConversation, newConversation
 import { ConversationMark } from './ConversationStatus'
 import { PinnedAgentSection } from './PinnedAgentSection'
 import { arrangePinnedAgents } from '../pinned-agent-items'
+import { arrangePinnedDiscussions } from '../pinned-discussion-items'
+import { PinnedDiscussionSection } from './PinnedDiscussionSection'
 import { pinnedAgents } from '../pinned-agents'
 import { agentHome, useAgentHomeSupported } from '../agent-home'
 import { ConversationGroupActivity } from './ConversationGroupActivity'
 import { ConversationPeek, DiscussionPeek, useConversationPeek } from './ConversationPeek'
-import { conversationActivity } from '../work-activity'
+import { conversationActivity, latestSquadRun, squadStatusLabel } from '../work-activity'
 import { ContextMenu, MenuCheckboxItem, MenuItem, menuPoint, MenuRadioItem, MenuSubmenu, type MenuPoint } from './ContextMenu'
 import { AgentIcon, BoardIcon, ChatIcon, ChevronDownIcon, CloseIcon, FolderIcon, GroupChatIcon, PencilIcon, PinIcon, PlusIcon, SlidersIcon } from './icons'
+import { ProfileAvatar } from './AgentAvatar'
 import { ProjectIcon } from './ProjectIcon'
 import { defaultProjectColor, PROJECT_COLORS, projectColorKey, setProjectColor } from '../project-colors'
 import { projectName, projectNames } from './ProjectPicker'
@@ -176,23 +179,34 @@ function ConversationMeta({ conversation, heading = 'none', origin = null }: { c
       {/* Opened for a chat platform's asker, which the title alone does not say. */}
       {conversation.channel && <><span className="conversation-source-info"><ChannelOrigin conversation={conversation} /></span><span aria-hidden="true">·</span></>}
       {conversation.autoInvestigationId && <span className="conversation-auto-label">{t('AutoInvestigation.automatic')}</span>}
-      {/* The source or a saved agent's avatar can take the main icon's place. */}
-      {heading !== 'agent' && (conversation.profile || conversation.source) && <span className="conversation-agent" role="img" aria-label={agent} title={agent}><AgentIcon agent={conversation.agent} /></span>}
+      {/* A saved agent's avatar takes the main icon's place, so its agent's logo shows here; a source's
+          icon takes it instead, so a saved agent under a source shows its avatar here. */}
+      {heading !== 'agent' && (conversation.source && conversation.profile
+        ? <span className="conversation-agent" role="img" aria-label={conversation.profile.name} title={conversation.profile.name}><ProfileAvatar profile={conversation.profile} /></span>
+        : (conversation.profile || conversation.source) && <span className="conversation-agent" role="img" aria-label={agent} title={agent}><AgentIcon agent={conversation.agent} /></span>)}
       {projects !== null && <><span className="conversation-projects">{marked && heading !== 'project' && paths[0] && <ProjectIcon path={paths[0]} />}{projects}</span>{' · '}</>}
       <span className="conversation-live" data-state={activity?.state}>{state}</span>
     </>
   )
 }
 
+// Only a running team task has a status of its own to show: the rest skip scanning the runs,
+// which every store change would repeat for each row.
+function useSquadStatus(task: Task) {
+  return useCore((s) => task.squadId && task.status === 'running' ? squadStatusLabel(task, latestSquadRun(task.id, s.squadRuns)) : null)
+}
+
 // A task's row carries the board's icon, as the sidebar's 任务 entry has it, in the same status ring
 // as a conversation's mark; the task's own status is the pill in the meta line.
 function TaskMark({ task, conversation }: { task: Task; conversation: Conversation }) {
+  const team = useSquadStatus(task)
   const unseen = useCore((s) => Boolean(s.unseen[conversation.id]))
   const glyph = conversationGlyph(conversation, unseen)
   const state = conversationState(conversation)
   const label = glyph === 'unseen' ? t('ConversationStatus.newActivity') : state.label
+  const status = (detail: string) => team && glyph === 'idle' ? team : `${team ?? STATUS_LABEL[task.status]} · ${detail}`
   return (
-    <span className="agent-status-mark task-mark" data-glyph={glyph} role="img" aria-label={`${t('sidebar.tasks')} · ${STATUS_LABEL[task.status]} · ${label}`} title={`${STATUS_LABEL[task.status]} · ${state.detail ?? label}`}>
+    <span className="agent-status-mark task-mark" data-glyph={glyph} role="img" aria-label={`${t('sidebar.tasks')} · ${status(label)}`} title={status(state.detail ?? label)}>
       <BoardIcon />
       {glyph !== 'idle' && <span className="agent-status-ring" aria-hidden="true" />}
     </span>
@@ -202,18 +216,22 @@ function TaskMark({ task, conversation }: { task: Task; conversation: Conversati
 // As a conversation's, with the task's status between the projects and how its chat stands.
 function TaskMeta({ task, conversation, heading = 'none', origin = null }: { task: Task; conversation: Conversation; heading?: GroupBy; origin?: string | null }) {
   const agent = agentLabel(conversation.agent)
+  const team = useSquadStatus(task)
   const activity = conversationActivity(conversation, conversation.agent)
   const state = activity?.detail ?? conversationState(conversation).label
+  const showActivity = !team || Boolean(activity)
   const projects = metaProjects(task.repos.map((repo) => repo.path), heading === 'project')
   const pullRequest = livePullRequests(usePullRequests(task.id))[0]
   return (
     <>
       <OriginLabel label={origin} />
-      {heading !== 'agent' && <span className="conversation-agent" role="img" aria-label={agent} title={agent}><AgentIcon agent={conversation.agent} /></span>}
+      {heading !== 'agent' && (conversation.profile
+        ? <span className="conversation-agent" role="img" aria-label={conversation.profile.name} title={conversation.profile.name}><ProfileAvatar profile={conversation.profile} /></span>
+        : <span className="conversation-agent" role="img" aria-label={agent} title={agent}><AgentIcon agent={conversation.agent} /></span>)}
       {projects !== null && <>{projects}{' · '}</>}
-      <span className="status-pill conversation-task-status" data-status={task.status}>{STATUS_LABEL[task.status]}</span>{' · '}
-      {pullRequest && <><PullRequestChip link={pullRequest} />{' · '}</>}
-      <span className="conversation-live" data-state={activity?.state}>{state}</span>
+      <span className="status-pill conversation-task-status" data-status={task.status}>{team ?? STATUS_LABEL[task.status]}</span>{(showActivity || pullRequest) && ' · '}
+      {pullRequest && <><PullRequestChip link={pullRequest} />{showActivity && ' · '}</>}
+      {showActivity && <span className="conversation-live" data-state={activity?.state}>{state}</span>}
     </>
   )
 }
@@ -434,7 +452,10 @@ export function ConversationList() {
     const home = homesSupported ? agentHome(profile, conversations) : null
     return home ? [[profile.id, home] as const] : []
   }))
-  const arranged = arrangePinnedAgents(free, { agents, homes, sort: sortBy, kinds, showArchived, query: needle, found })
+  // Pinned group chats have a section of their own, under the agents.
+  const pinnedDiscussions = arrangePinnedDiscussions(free, { sort: sortBy, query: needle, found })
+  const arranged = arrangePinnedAgents(pinnedDiscussions.rest, { agents, homes, sort: sortBy, kinds, showArchived, query: needle, found })
+  const sectioned = arranged.agents.length > 0 || pinnedDiscussions.discussions.length > 0
   // Archived ones are out of the list unless asked for in the view menu, then in a group of their
   // own at the end; a search finds them either way.
   const all = arranged.rest.filter((item) => !itemArchived(item))
@@ -500,7 +521,7 @@ export function ConversationList() {
   const agentEntries = searching ? arranged.agents : arranged.agents.map((entry) => ({ ...entry, items: pinnedAgentRows(entry.items, current) }))
   const agentFamilies = new Map(agentEntries.map((entry) => [entry.profile.id, pinnedAgentFamilies(entry.items, { sort: sortBy, searching })]))
   const agentRowCount = [...agentFamilies.values()].reduce((count, families) => count + families.filter((family) => !itemArchived(family.item)).length, 0)
-  const rowCount = groups.reduce((count, group) => count + group.families.length, agentRowCount)
+  const rowCount = groups.reduce((count, group) => count + group.families.length, agentRowCount + pinnedDiscussions.discussions.length)
   const archived = searching ? archivedAll.filter(found) : showArchived ? archivedAll : []
   // A family (a row with what came from it) stays folded until the user opens it.
   const expandedFamilies = usePreferences((p) => p.expandedConversationFamilies)
@@ -785,8 +806,9 @@ export function ConversationList() {
       <div id="sidebar-conversations" className="sidebar-section-content">
       <PinnedAgentSection agents={agentEntries} homes={homes} searching={searching} current={section === 'conversations' ? selected : null} now={now}
         rows={(entry) => (agentFamilies.get(entry.profile.id) ?? []).flatMap((family) => familyRows(family, 'none', true))} />
-      {free.length === 0 || (!searching && visible.length === 0 && archivedAll.length === 0) ? arranged.agents.length > 0 ? null : <p className="task-list-empty">{kinds === 'discussions' ? t('ConversationList.noGroupChatsYet') : kinds === 'tasks' ? t('ConversationList.noStartedTasksYet') : t('ConversationList.noConversationsYetClickAtTheTopRight')}</p> :
-        visible.length === 0 && archived.length === 0 ? arranged.agents.length > 0 ? null : hits && <p className="task-list-empty">{tr('ConversationList.noConversationsMatch', { needle: needle })}</p> :
+      <PinnedDiscussionSection discussions={pinnedDiscussions.discussions} searching={searching} current={section === 'discussions' ? selectedDiscussion : null} now={now} />
+      {free.length === 0 || (!searching && visible.length === 0 && archivedAll.length === 0) ? sectioned ? null : <p className="task-list-empty">{kinds === 'discussions' ? t('ConversationList.noGroupChatsYet') : kinds === 'tasks' ? t('ConversationList.noStartedTasksYet') : t('ConversationList.noConversationsYetClickAtTheTopRight')}</p> :
+        visible.length === 0 && archived.length === 0 ? sectioned ? null : hits && <p className="task-list-empty">{tr('ConversationList.noConversationsMatch', { needle: needle })}</p> :
         groups.map((group) => {
           if (group.label === null) return <ul key={group.key}>{group.families.map((family) => row(family.item, 'none', { origin: family.origin }))}</ul>
           const mark = groupMark(group, groupBy)

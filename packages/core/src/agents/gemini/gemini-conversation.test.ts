@@ -11,7 +11,7 @@ import { fakeChatDaemon } from '../../fake-chat-agent'
 import { ProjectRegistry } from '../../project-registry'
 import { TaskStore } from '../../task-store'
 
-vi.mock('./gemini-cli', () => ({ requireGemini: async () => '/fake/gemini', geminiAuthEnv: async () => ({ GEMINI_API_KEY: 'fixture-key' }), geminiCatalog: async () => null, geminiSignedIn: async () => true, geminiHome: () => '/unused', geminiAuthType: async () => 'gemini-api-key', detectGemini: async () => null, geminiInstallation: () => null }))
+vi.mock('./gemini-cli', () => ({ requireGemini: async () => '/fake/gemini', geminiAuthEnv: async () => ({ GEMINI_API_KEY: 'fixture-key' }), geminiSessionEnv: async () => ({ GEMINI_API_KEY: 'fixture-key' }), geminiCatalog: async () => null, geminiSignedIn: async () => true, geminiHome: () => '/unused', geminiAuthType: async () => 'gemini-api-key', detectGemini: async () => null, geminiInstallation: () => null }))
 const Frame = z.looseObject({ id: z.union([z.number(), z.string()]).optional(), method: z.string().optional(), params: z.unknown().optional() })
 const modes = { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }, { id: 'autoEdit', name: 'Auto Edit' }, { id: 'plan', name: 'Plan' }, { id: 'yolo', name: 'YOLO' }] }
 let root: string

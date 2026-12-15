@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "app.antumi.harmony",
     "vendor": "antumi",
-    "versionCode": 8,
-    "versionName": "0.2.6",
+    "versionCode": 9,
+    "versionName": "0.3.0",
     "icon": "$media:layered_image",
     "label": "$string:app_name"
   }

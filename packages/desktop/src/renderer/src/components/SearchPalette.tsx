@@ -9,7 +9,7 @@ import { t } from '../i18n'
 import { agentEntries, conversationEntries, discussionEntries, matchScore, recentEntries, searchSections, SEARCH_CATEGORIES, taskEntries, type SearchCategory, type SearchEntry, type SearchKind, type SearchSection } from '../search-palette'
 import { openAgentProfile } from './AgentProfiles'
 import { FileTypeIcon } from './FileTypeIcon'
-import { AgentAvatar } from './AgentAvatar'
+import { AgentAvatar, ProfileAvatar } from './AgentAvatar'
 import { AgentIcon, BoardIcon, GroupChatIcon, SearchIcon } from './icons'
 import { projectName } from './ProjectPicker'
 import './search-palette.css'
@@ -140,7 +140,10 @@ export function SearchPalette({ initial }: { initial: SearchCategory }) {
 
   const icon = (entry: SearchEntry): ReactNode => {
     if (entry.discussion) return <GroupChatIcon />
-    if (entry.kind === 'conversations') return <AgentIcon agent={conversations[entry.id]?.agent ?? null} />
+    if (entry.kind === 'conversations') {
+      const conversation = conversations[entry.id]
+      return conversation?.profile ? <ProfileAvatar profile={conversation.profile} /> : <AgentIcon agent={conversation?.agent ?? null} />
+    }
     if (entry.kind === 'tasks') return <BoardIcon />
     if (entry.kind === 'agents') return <AgentAvatar id={entry.id} />
     return <FileTypeIcon path={entry.id} directory={entry.title.endsWith('/')} dark={dark} />

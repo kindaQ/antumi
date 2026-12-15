@@ -30,8 +30,9 @@ export function GroupedChecklist({ groups, selected, onChange, searchLabel }: {
     {selected.length > 0 && <ul className="grouped-checklist-picked" aria-label={t('GroupedChecklist.picked', { count: selected.length })}>
       {selected.map((id) => {
         const found = named.get(id)
-        const label = found?.item.label ?? id
-        return <li key={id} className="grouped-checklist-chip" title={found?.group.label ? `${found.group.label} · ${label}` : label}>
+        // One no longer offered (removed, or broken by an update) stays picked until removed here.
+        const label = found?.item.label ?? t('GroupedChecklist.unavailable', { name: id })
+        return <li key={id} className={found ? 'grouped-checklist-chip' : 'grouped-checklist-chip unavailable'} title={found?.group.label ? `${found.group.label} · ${label}` : label}>
           <span>{label}</span>
           <button type="button" aria-label={t('GroupedChecklist.remove', { name: label })} onClick={() => toggle(id, false)}><CloseIcon /></button>
         </li>

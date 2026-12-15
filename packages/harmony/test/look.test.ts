@@ -54,10 +54,42 @@ describe('the HarmonyOS app\'s palettes', () => {
     expect(paletteColors('nord', false).accent).toBe('#FF5E81AC')
     expect(paletteColors('nord', true).bg).toBe('#FF2E3440')
     expect(paletteColors('catppuccin', true).accent).toBe('#FFCBA6F7')
-    expect(paletteColors('terracotta', false)).toMatchObject({ bg: '#FFF5F5F3', accent: '#FFC2542D' })
-    expect(paletteColors('terracotta', true)).toMatchObject({ bg: '#FF0B0B0C', accent: '#FFE5794D' })
+    expect(paletteColors('terracotta', false)).toMatchObject({ bg: '#FFF5F5F5', accent: '#FFC2542D' })
+    expect(paletteColors('terracotta', true)).toMatchObject({ bg: '#FF0A0A0A', accent: '#FFE0754C' })
     expect(paletteOf('neon')).toBe('terracotta')
     expect(themeModeOf('dim')).toBe('system')
+  })
+})
+
+// The Android app's theme.ts states the same palettes; these are its values, so one palette looks
+// the same on both phones.
+describe('the HarmonyOS app\'s palettes, as the Android app has them', () => {
+  it('has terracotta\'s neutral redesign and the readable text on the other accents', () => {
+    expect(paletteColors('terracotta', false)).toMatchObject({ surface: '#FFFFFFFF', raised: '#FFF0F0F0', text: '#FF0A0A0A', textMuted: '#FF525252', text3: '#FF8A8A8A',
+      waiting: '#FFD97706', running: '#FF2563EB', success: '#FF059669', danger: '#FFDC2626', border: '#14000000', borderStrong: '#24000000' })
+    expect(paletteColors('terracotta', true)).toMatchObject({ surface: '#FF171717', raised: '#FF262626', text: '#FFFAFAFA', waiting: '#FFF59E0B', running: '#FF60A5FA' })
+    expect(paletteColors('indigo', true).accentText).toBe('#FF08090A')
+    expect(paletteColors('nord', false).accentText).toBe('#FF0F1218')
+    expect(paletteColors('paper', false).accentText).toBe('#FF000000')
+    expect(paletteColors('catppuccin', true).borderStrong).toBe('#FF45475A')
+  })
+
+  it('derives the roles the redesign added as Android does', () => {
+    for (const palette of PALETTES) {
+      for (const dark of [false, true]) {
+        const colors = paletteColors(palette, dark)
+        expect(colors.primary).toBe(colors.accent)
+        expect(colors.selected).toBe(colors.accent)
+        expect(colors.primaryText).toBe(colors.accentText)
+        expect(colors.onStatus).toBe(dark ? colors.bg : '#FFFFFFFF')
+        expect(colors.press).toBe(`#${dark ? '12' : '0D'}${colors.text.slice(3)}`)
+        expect(colors.successSoft).toBe(`#${dark ? '29' : '1F'}${colors.success.slice(3)}`)
+      }
+    }
+    // Terracotta's toast is its own near-black (light) and white (dark); the others' is their text.
+    expect(paletteColors('terracotta', false)).toMatchObject({ inverse: '#FF171717', inverseText: '#FFFFFFFF' })
+    expect(paletteColors('terracotta', true)).toMatchObject({ inverse: '#FFFAFAFA', inverseText: '#FF0A0A0A' })
+    expect(paletteColors('nord', true)).toMatchObject({ inverse: '#FFECEFF4', inverseText: '#FF3B4252' })
   })
 })
 

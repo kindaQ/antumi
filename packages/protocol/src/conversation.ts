@@ -26,6 +26,14 @@ export type ConversationRequest = z.infer<typeof ConversationRequest>
 export const ConversationDoing = z.object({ tool: z.string().nullable(), title: z.string() })
 export type ConversationDoing = z.infer<typeof ConversationDoing>
 
+export const DelegationWriter = z.object({
+  name: z.string(),
+  roots: z.array(z.string()),
+  // True when the blocking writer belongs to this conversation itself. Older cores leave it out.
+  own: z.boolean().optional()
+})
+export type DelegationWriter = z.infer<typeof DelegationWriter>
+
 export const Conversation = z.object({
   id: z.string().uuid(),
   title: z.string(),
@@ -61,6 +69,13 @@ export const Conversation = z.object({
     state: z.enum(['paused', 'uncertain']),
     reason: z.string().nullable()
   }).nullable().optional(),
+  // Pending delegation delivery waiting for overlapping shared writers to release directories
+  // before automatic continuation. Transient; older cores leave it out.
+  delegationWaiting: z.object({
+    callIds: z.array(z.string()),
+    reason: z.string(),
+    writers: z.array(DelegationWriter)
+  }).nullable().optional(),
   // Set while a chat-mode agent is running, to tell whether it works or waits on the user.
   // suggestion: what the agent predicts the user will type next, once a turn has ended, until the
   // next message; only when the user has them on. Older cores leave it out.
@@ -89,7 +104,10 @@ export const Conversation = z.object({
     effort: z.string().nullable(),
     // The account chosen for it (conversations.setAccount); null: the agent's active one. Older
     // cores leave it out.
-    account: z.string().nullable().optional()
+    account: z.string().nullable().optional(),
+    // The speed tier chosen for it ('default' is Standard); null: Codex's own default. Older cores
+    // leave it out.
+    serviceTier: z.string().nullable().optional()
   }).optional(),
   // The task this conversation runs, which keeps it out of the free conversations. Older cores leave it out.
   taskId: z.string().nullable().optional(),
@@ -180,6 +198,7 @@ export const ConversationStage = z.object({
   backend: z.string().nullable().optional(),
   // Former working directory when the conversation moved out of its scratch folder.
   workspacePath: z.string().nullable().optional(),
+  isolatedHistory: z.boolean().optional(),
   providerSessionId: z.string().nullable(),
   sessionId: z.string().nullable(),
   receivedSequence: z.number().int().nonnegative(),

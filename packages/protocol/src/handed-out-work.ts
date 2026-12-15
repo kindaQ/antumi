@@ -1,7 +1,7 @@
 import type { AgentCall } from './agent-profile'
 import { AGENT_CALL_TOOLS } from './agent-profile'
 import { openQuestion } from './caller-question'
-import type { SquadCall } from './squad-call'
+import { squadCallState, type SquadCall } from './squad-call'
 import { sendBackOf, type TaskCall } from './task-call'
 
 // What a conversation handed out, each by where it stands for the caller (feature agent-work-tools):
@@ -22,8 +22,8 @@ export function handedOutItems({ calls = [], teams = [], tasks = [] }: { calls?:
   return [
     ...calls.map((call): HandedOutItem => ({ kind: 'agent', id: call.id, name: call.profile.name, title: titleOf(call.instruction), state: call.state, updatedAt: call.updatedAt,
       waits: call.state === 'awaiting' ? (openQuestion(call) ? 'caller' : 'owner') : ['queued', 'starting', 'running'].includes(call.state) ? 'running' : 'ended' })),
-    ...teams.map((call): HandedOutItem => ({ kind: 'team', id: call.id, name: call.squad.name, title: titleOf(call.instruction), state: call.state, updatedAt: call.updatedAt,
-      waits: call.state === 'awaiting' || call.state === 'paused' ? 'owner' : call.state === 'review' ? 'review' : ['queued', 'starting', 'running'].includes(call.state) ? 'running' : 'ended' })),
+    ...teams.map((call): HandedOutItem => ({ kind: 'team', id: call.id, name: call.squad.name, title: titleOf(call.instruction), state: squadCallState(call), updatedAt: call.updatedAt,
+      waits: call.completed ? 'ended' : call.state === 'awaiting' || call.state === 'paused' ? 'owner' : call.state === 'review' ? 'review' : ['queued', 'starting', 'running'].includes(call.state) ? 'running' : 'ended' })),
     ...tasks.map((call): HandedOutItem => {
       const waits: HandedOutWaits = call.state === 'awaiting' ? (openQuestion(call) ? 'caller' : 'owner') : call.state === 'review' ? 'review' : ['queued', 'starting', 'running'].includes(call.state) ? 'running' : 'ended'
       const sentBack = waits === 'ended' ? null : sendBackOf(call)

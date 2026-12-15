@@ -15,7 +15,8 @@ describe('unattendedPermission', () => {
     expect(careful('zcode')).toBe('acceptEdits')
     // Kimi has no accepting of edits; its auto needs nothing of the model.
     expect(careful('kimi')).toBe('auto')
-    for (const agent of ['codex', 'opencode', 'pi', 'dsh', 'gemini'] as const) expect(careful(agent)).toBe('acceptEdits')
+    for (const agent of ['codex', 'opencode', 'pi', 'gemini'] as const) expect(careful(agent)).toBe('acceptEdits')
+    expect(careful('dsh')).toBe('workspace-write')
   })
 
   it.each(['agy-cli', 'managed-acp'])('uses the configured unattended permission on Antigravity %s', (backend) => {

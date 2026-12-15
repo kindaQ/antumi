@@ -14,7 +14,7 @@ export const mcode: AgentDescriptor = {
   defaultStartMode: 'ask',
   discussionMode: 'ask',
   readOnlyMode: 'ask',
-  capabilities: { keepsOwnMemory: true, readOnly: false, unattended: false, bypass: true, autoMode: true, pathMentions: false, optionsWhileBusy: false, skills: false, userMcp: true, modelProviders: [], accounts: false },
+  capabilities: { isolatedHistory: 'agent', keepsOwnMemory: true, readOnly: false, unattended: false, bypass: true, autoMode: true, pathMentions: false, optionsWhileBusy: false, skills: false, userMcp: true, modelProviders: [], accounts: false },
   environment: {
     role: '通过 mcode acp 运行本机的 MiniMax Code。',
     install, verifyNativeModels: true,

@@ -1,6 +1,6 @@
 import { SupportActions } from './ContactAuthor'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { PullRequestEligibility, Task } from '@antumi/protocol'
+import { supportsDraftPullRequest, type PullRequestEligibility, type Task } from '@antumi/protocol'
 import { useOccludesBrowser } from '../browser-occlusion'
 import { perform, useCore } from '../core-store'
 import { t } from '../i18n'
@@ -84,13 +84,15 @@ export function CreatePullRequestDialog({ task, close }: { task: Task; close: ()
   const hosts = new Set((sections ?? []).flatMap(({ eligibility }) => (eligibility.repo ? [eligibility.repo.host] : [])))
   const createLabel = hosts.size === 1 && hosts.has('gitlab') ? t('PullRequest.createMr') : t('PullRequest.create')
   const gitlab = rpc?.features.includes('pull-requests-gitlab') ?? false
+  const cnb = rpc?.features.includes('pull-requests-cnb') ?? false
+  const draftsSupported = (sections ?? []).every(({ eligibility }) => (eligibility.blocker !== null && eligibility.blocker !== 'base-missing') || supportsDraftPullRequest(eligibility.repo?.host))
 
   const create = async () => {
     setBusy(true)
     let created = 0
     for (const { eligibility, draft } of creatable) {
       const from = eligibility.headBranch ?? ''
-      const link = await perform((rpc) => rpc.call('pullRequests.create', { taskId: task.id, repoPath: eligibility.repoPath, base: draft.base.trim(), title: draft.title.trim(), body: draft.body, draft: draftPr, from }))
+      const link = await perform((rpc) => rpc.call('pullRequests.create', { taskId: task.id, repoPath: eligibility.repoPath, base: draft.base.trim(), title: draft.title.trim(), body: draft.body, draft: draftPr && draftsSupported, from }))
       if (!link) break
       created += 1
       receivePullRequests(task.id, (await perform((rpc) => rpc.call('pullRequests.list', { taskId: task.id }))) ?? [link])
@@ -110,12 +112,12 @@ export function CreatePullRequestDialog({ task, close }: { task: Task; close: ()
           <section key={eligibility.repoPath} className="pr-section">
             {sections.length > 1 && <h3>{projectName(eligibility.repoPath)}</h3>}
             {eligibility.blocker === 'existing-pr' && eligibility.existing ? (
-              <p className="pr-note">{pullRequestBlockerText(eligibility, { gitlab })}{' '}<button type="button" className="link-button" onClick={() => eligibility.existing && openPullRequest(eligibility.existing)}>{eligibility.existing.repo.host === 'gitlab' ? t('PullRequest.viewNumberMr', { number: eligibility.existing.number }) : t('PullRequest.viewNumber', { number: eligibility.existing.number })}</button></p>
+              <p className="pr-note">{pullRequestBlockerText(eligibility, { gitlab, cnb })}{' '}<button type="button" className="link-button" onClick={() => eligibility.existing && openPullRequest(eligibility.existing)}>{eligibility.existing.repo.host === 'gitlab' ? t('PullRequest.viewNumberMr', { number: eligibility.existing.number }) : t('PullRequest.viewNumber', { number: eligibility.existing.number })}</button></p>
             ) : blocked ? (
-              <p className="pr-note" role="alert">{pullRequestBlockerText(eligibility, { gitlab })}</p>
+              <p className="pr-note" role="alert">{pullRequestBlockerText(eligibility, { gitlab, cnb })}</p>
             ) : (
               <>
-                {eligibility.blocker === 'base-missing' && <p className="pr-note">{pullRequestBlockerText(eligibility, { gitlab })}</p>}
+                {eligibility.blocker === 'base-missing' && <p className="pr-note">{pullRequestBlockerText(eligibility, { gitlab, cnb })}</p>}
                 <div className="pr-route">
                   <span className="mono">{eligibility.headBranch}</span>
                   <span className="muted" aria-hidden="true">→</span>
@@ -145,7 +147,8 @@ export function CreatePullRequestDialog({ task, close }: { task: Task; close: ()
         )
       })}
       <div className="branch-commit-buttons">
-        <label className="pr-draft-toggle"><input type="checkbox" checked={draftPr} onChange={(event) => setDraftPr(event.target.checked)} />{t('PullRequest.draftPr')}</label>
+        <label className="pr-draft-toggle"><input type="checkbox" checked={draftPr && draftsSupported} disabled={!draftsSupported} aria-describedby={!draftsSupported ? "pr-draft-note" : undefined} onChange={(event) => setDraftPr(event.target.checked)} />{t('PullRequest.draftPr')}</label>
+        {!draftsSupported && <span id="pr-draft-note" className="pr-note muted">{t('PullRequest.draftUnsupportedCnb')}</span>}
         <button type="button" className="button" disabled={busy} onClick={close}>{t('ChatCommandSettings.cancel')}</button>
         <button type="submit" className="button primary" disabled={!enabled}>{busy ? t('PullRequest.creating') : createLabel}</button>
       </div>

@@ -13,13 +13,14 @@ import { withoutCost } from '../../model-metering'
 import semver from 'semver'
 import { ACP_LITERAL_PROMPT, commandStartMode, type AcpDialect, type AcpSteer, type AcpTodos } from './acp-dialect'
 import { PLAN_RUN, PLAN_SAVED, planContinue } from '../../plan-replies'
-import { createRequestDraft, finalizeRequestDraft, recordVisibleText, separateOutputTokens, type RequestDraft } from '../../turn-requests'
+import { createRequestDraft, finalizeRequestDraft, recordVisibleText, separateOutputTokens, visibleOutputTokens, type RequestDraft } from '../../turn-requests'
 import { AcpConfig, AcpConfigs, AcpOptionValue, valuesOf } from './acp-schema'
 
 // ACP lists a server's env as name and value pairs.
 const acpEnv = (env: Record<string, string> = {}) => Object.entries(env).map(([name, value]) => ({ name, value }))
 
 const Id = z.union([z.string(), z.number()])
+const ConfigChange = z.looseObject({ configId: z.string().optional(), value: z.string().optional(), modeId: z.string().optional(), modelId: z.string().optional() })
 const Frame = z.looseObject({ jsonrpc: z.literal('2.0').optional(), id: Id.optional(), method: z.string().optional(), params: z.unknown().optional(), result: z.unknown().optional(), error: z.looseObject({ code: z.number(), message: z.string(), data: z.unknown().optional() }).optional() })
 type Frame = z.infer<typeof Frame>
 const Configs = z.looseObject({ configOptions: AcpConfigs.optional() })
@@ -222,6 +223,7 @@ export class AcpDriver implements ChatDriver {
   // The session to resume is not there to load: Cursor keeps one only once a turn has got somewhere.
   private lost = false
   private config: AcpConfig[] = []
+  private fullAccessSelected = false
   private modern = new Set<string>()
   private serial = 0
   private turns = 0
@@ -243,6 +245,9 @@ export class AcpDriver implements ChatDriver {
     usage?: AccumulatedTokens
     interrupted?: boolean
     error?: string | null
+    runtimeError?: { summary: string; detail: string } | null
+    runtimeErrorRetryTools?: Set<string>
+    runtimeErrorHadOutput?: boolean
     separateText?: boolean
     plan?: boolean
   } | null = null
@@ -278,14 +283,26 @@ export class AcpDriver implements ChatDriver {
 
   private get name(): string { return this.dialect.name }
   private id(name: string): string { return `${this.dialect.idPrefix}-${name}` }
-  private antumiMode(mode: string): ChatPermissionMode | null { return CHAT_PERMISSION_MODES.find((antumi) => this.dialect.modes[antumi] === mode) ?? null }
+  private antumiMode(mode: string): ChatPermissionMode | null {
+    return CHAT_PERMISSION_MODES.find((antumi) => this.dialect.modes[antumi] === mode || this.dialect.legacyModes?.[antumi] === mode) ?? null
+  }
   private nativeMode(mode: string): string {
     const known = ChatPermissionMode.safeParse(mode)
-    return (known.success ? this.dialect.modes[known.data] : undefined) ?? mode
+    if (!known.success) return mode
+    const native = this.dialect.modes[known.data] ?? mode
+    const legacy = this.dialect.legacyModes?.[known.data]
+    if (!legacy) return native
+    const config = this.config.find((entry) => entry.category === 'mode')
+    const offered = config ? valuesOf(config) : []
+    return !offered.some((entry) => entry.value === native) && offered.some((entry) => entry.value === legacy) ? legacy : native
   }
   private hasMode(mode: string): boolean {
     const known = ChatPermissionMode.safeParse(mode)
     return known.success && this.dialect.modes[known.data] !== undefined
+  }
+  private canUseFullAccess(): boolean {
+    const { planOnly, readOnly, lockdown, references, knowledgeBase } = this.options
+    return !planOnly && !readOnly && !lockdown && !references?.length && knowledgeBase?.write !== false
   }
   private readOnlyPermissionMode(): ChatPermissionMode {
     return this.dialect.readOnlyMode ?? 'readOnly'
@@ -428,6 +445,8 @@ export class AcpDriver implements ChatDriver {
     return this.catalogOnly && (this.dialect.models ? this.modelsRead : this.ready() && this.probeModels.length === 0)
   }
   failure(): string | null { return this.startError ?? (this.exited && !this.session ? `${this.name} 进程已退出` : null) }
+  explainFailure(stderr: string): string | null { return this.dialect.signIn?.signedOut?.test(stderr) ? this.signedOut() : null }
+  private signedOut(): string { return `${this.name} 未登录，请先${this.dialect.signIn?.hint ?? '在终端里登录'}后重试` }
   sessionLost(): boolean { return this.lost }
   activeTurnRef(): string | null { return this.turn?.ref ?? null }
 
@@ -541,6 +560,7 @@ export class AcpDriver implements ChatDriver {
   private change(option: ChatOption, value: string, id: string, initial = false): unknown {
     if (option === 'permissionMode' && this.options.planOnly && value !== 'plan') throw new Rejection('plan-only', '此阶段只能规划')
     if (option === 'permissionMode' && !this.options.planOnly && this.options.readOnly && value !== this.readOnlyPermissionMode()) throw new Rejection('plan-only', '只读成员不能换模式')
+    if (option === 'permissionMode' && value === 'fullAccess' && !this.canUseFullAccess()) throw new Rejection('chat-option-invalid', '当前会话有只读或访问限制，无法使用 Full Access')
     if (option === 'permissionMode' && this.dialect.modeCommand) {
       const mode = this.commandModes().find((offered) => offered === value)
       if (!mode) throw new Rejection('chat-option-invalid', `${this.name} 不支持 ${value}`)
@@ -740,29 +760,23 @@ export class AcpDriver implements ChatDriver {
     this.closeTurnRequest()
     const segment = turn.requests.slice(turn.segmentStartIndex)
     turn.segmentStartIndex = turn.requests.length
+    const resolveOutput = (outputTokens: number | null | undefined, thoughtTokens: number | null | undefined, req: RequestDraft) =>
+      this.dialect.outputIncludesThought
+        ? visibleOutputTokens({ totalOutput: outputTokens, thinkingTokens: thoughtTokens, hadThinking: req.hadThinking, hadToolCall: req.hadToolCall })
+        : separateOutputTokens({ replyOutput: outputTokens, thoughtTokens, hadThinking: req.hadThinking, hadToolCall: req.hadToolCall })
     if (segment.length === 1) {
       const req = segment[0]
       const tokens = this.responseTokens(rawResult)
       if (req) {
         req.reportedOutputTokens = tokens?.outputTokens
-        req.outputTokens = separateOutputTokens({
-          replyOutput: tokens?.outputTokens,
-          thoughtTokens: tokens?.thoughtTokens,
-          hadThinking: req.hadThinking,
-          hadToolCall: req.hadToolCall
-        })
+        req.outputTokens = resolveOutput(tokens?.outputTokens, tokens?.thoughtTokens, req)
       }
     } else if (segment.length > 1) {
       const req = segment.at(-1)
       const last = this.dialect.lastRequestTokens?.(rawResult)
       if (req && last) {
         req.reportedOutputTokens = last.outputTokens
-        req.outputTokens = separateOutputTokens({
-          replyOutput: last.outputTokens,
-          thoughtTokens: last.thoughtTokens,
-          hadThinking: req.hadThinking,
-          hadToolCall: req.hadToolCall
-        })
+        req.outputTokens = resolveOutput(last.outputTokens, last.thoughtTokens, req)
       }
     }
   }
@@ -781,6 +795,9 @@ export class AcpDriver implements ChatDriver {
       if (stop === 'refusal') this.turn.error ??= `${this.name} 拒绝了请求`
       this.attributeSegmentTokens(result)
       this.turn.usage = mergeTurnTokens(this.turn.usage, this.responseTokens(result))
+      this.turn.runtimeError = null
+      this.turn.runtimeErrorHadOutput = false
+      this.turn.runtimeErrorRetryTools?.clear()
     }
   }
 
@@ -993,9 +1010,13 @@ export class AcpDriver implements ChatDriver {
     const probing = String(frame.id).startsWith(this.id('probe-'))
     if (request.method === this.dialect.models?.method) {
       this.modelsRead = true
-      const listed = this.dialect.models.parse(frame.result)
+      const listed = frame.error ? null : this.dialect.models.parse(frame.result)
       if (listed) this.readModels(listed)
-      if (this.catalogOnly) this.state.set({ models: this.models })
+      if (this.catalogOnly) {
+        if (frame.error) this.startError = errorDetail(frame.error.data) ?? frame.error.message
+        else if (!listed) this.startError = `${this.name} 返回了无效的模型列表`
+        this.state.set({ models: this.models })
+      }
       else if (this.setup) {
         this.nextInitial(at)
         this.publishConfig()
@@ -1021,7 +1042,8 @@ export class AcpDriver implements ChatDriver {
             return
           }
           const detail = errorDetail(frame.error.data)
-          this.finish(this.stopping || this.turn.interrupted ? 'interrupted' : 'failed', detail && this.dialect.promptError ? this.dialect.promptError(detail) : frame.error.message, at, this.turnMetering(null))
+          const said = this.dialect.promptError ? this.dialect.promptError(detail, frame.error) : detail && detail !== frame.error.message ? `${frame.error.message}：${detail}` : frame.error.message
+          this.finish(this.stopping || this.turn.interrupted ? 'interrupted' : 'failed', said, at, this.turnMetering(null))
         }
       }
       else if (!this.setup || String(frame.id).startsWith(this.id('initial-')) || OPENING.has(request.method)) {
@@ -1036,7 +1058,7 @@ export class AcpDriver implements ChatDriver {
         }
         this.lost = RESTORING.has(request.method) && (/not found|not resumable|unknown sessionid/i.test(errorText) || Boolean(this.dialect.isSessionLostError?.(errorText)))
         // ACP's auth_required on opening a session: signed out, which a retry alone will not change.
-        this.startError = !this.lost && frame.error.code === AUTH_REQUIRED && OPENING.has(request.method) ? `${this.name} 未登录，请先在终端里登录后重试` : `${request.method}: ${errorText}`
+        this.startError = !this.lost && frame.error.code === AUTH_REQUIRED && OPENING.has(request.method) ? this.signedOut() :`${request.method}: ${errorText}`
       }
       else this.items.notice('error', frame.error.message, at)
       return
@@ -1082,9 +1104,11 @@ export class AcpDriver implements ChatDriver {
       }
       // The extension holding the modes was started in its mode (commandStartMode): none to set.
       if (this.dialect.modeCommand) this.held = commandStartMode(this.dialect, this.options)
+      this.fullAccessSelected = this.options.preferred?.permissionMode === 'fullAccess' && this.canUseFullAccess()
       this.catalog(opened.data, false, at)
       this.setup = true
       const preferred = { ...this.options.preferred, ...(this.options.planOnly ? { permissionMode: 'plan' } : this.options.readOnly ? { permissionMode: this.readOnlyPermissionMode() } : {}) }
+      if (!preferred.permissionMode && this.current('permissionMode') === this.dialect.modes.fullAccess && this.dialect.modes.fullAccess) preferred.permissionMode = 'ask'
       this.initialChoices = (this.dialect.modeCommand ? ['model', 'effort'] as const : ['permissionMode', 'model', 'effort'] as const).flatMap((option) => preferred[option] ? [{ option, value: preferred[option] }] : [])
       this.deferredChoices = []
       // A log from before the catalog came second has it already.
@@ -1102,18 +1126,29 @@ export class AcpDriver implements ChatDriver {
         return
       }
       // Some CLI releases report provider failures as a text chunk followed by end_turn, after any
-      // reply they already wrote. The raw line is not the answer.
+      // reply they already wrote, or via a harness-level failed tool_call_update before end_turn.
+      // When a tool runtime failure is still followed by an assistant reply, keep the turn
+      // completed so delegations/automations are not falsely aborted, and attach a retry warning.
       const provider = this.peelProviderError(at)
+      const runtimeError = this.turn.runtimeError ?? null
+      const failure = provider ?? (runtimeError && !this.turn.runtimeErrorHadOutput ? runtimeError : null)
+      const notice = provider ?? runtimeError
       const ref = this.turn?.ref ?? null
-      const error = stop === 'refusal' ? `${this.name} 拒绝了请求` : provider?.summary ?? this.turn.error ?? null
+      const error = stop === 'refusal' ? `${this.name} 拒绝了请求` : failure?.summary ?? this.turn.error ?? null
       this.finish(this.stopping || this.turn.interrupted || stop === 'cancelled' ? 'interrupted' : error ? 'failed' : 'completed', error, at, this.turnMetering(frame.result), frame.result)
-      if (provider && ref) {
-        this.items.notice('warning', provider.detail, at, {
+      if (notice && ref) {
+        this.items.notice('warning', notice.detail, at, {
           id: `${this.id('provider')}:${ref}`,
           action: { kind: 'retryTurn', userItemId: `u:${ref}` }
         })
       }
     } else {
+      const mode = this.config.find((entry) => entry.category === 'mode')
+      const config = ConfigChange.safeParse(request.params).data
+      if (this.dialect.modes.fullAccess && (request.method === 'session/set_mode' ||
+        (request.method === 'session/set_config_option' && mode && config?.configId === mode.id))) {
+        this.fullAccessSelected = (config?.modeId ?? config?.value) === this.dialect.modes.fullAccess && this.canUseFullAccess()
+      }
       const parsed = Configs.safeParse(frame.result)
       if (parsed.data?.configOptions) this.catalog(parsed.data, this.modelChange(request), at)
       else this.acknowledgeConfig(request)
@@ -1207,23 +1242,28 @@ export class AcpDriver implements ChatDriver {
     })
   }
 
-  // The model option of the session config with the cost and window its dialect reads from each
-  // model's own _meta and/or the models list beside it, merging per field so extra _meta keys on
-  // a config option never shadow metadata carried in the models list.
+  // The model option of the session config with the cost, window and reasoning levels its dialect
+  // reads from each model's own _meta and/or the models list beside it, merging per field and
+  // keeping prior metadata across config-only updates that omit the models list.
   private withModelMeta(config: AcpConfig[], listed: z.infer<typeof Opened>['models']): AcpConfig[] {
     const read = this.dialect.modelMeta
     if (!read) return config
     const Grouped = z.looseObject({ group: z.string(), options: z.array(AcpOptionValue) })
+    const previous = this.config.find((entry) => entry.category === 'model')
+    const prior = previous ? new Map(valuesOf(previous).map((entry) => [entry.value, entry])) : null
     const apply = (entry: AcpOptionValue): AcpOptionValue => {
       const fromEntry = entry._meta !== undefined ? read(entry._meta) : null
       const listedMeta = listed?.availableModels.find((model) => model.modelId === entry.value)?._meta
       const fromListed = listedMeta !== undefined ? read(listedMeta) : null
-      const contextWindow = entry.contextWindow ?? fromEntry?.contextWindow ?? fromListed?.contextWindow
-      const costRate = entry.costRate ?? fromEntry?.costRate ?? fromListed?.costRate
+      const kept = prior?.get(entry.value)
+      const contextWindow = entry.contextWindow ?? fromEntry?.contextWindow ?? fromListed?.contextWindow ?? kept?.contextWindow
+      const costRate = entry.costRate ?? fromEntry?.costRate ?? fromListed?.costRate ?? kept?.costRate
+      const efforts = entry.efforts ?? fromEntry?.efforts ?? fromListed?.efforts ?? kept?.efforts
       return {
         ...entry,
         ...(contextWindow != null ? { contextWindow } : {}),
-        ...(costRate != null ? { costRate } : {})
+        ...(costRate != null ? { costRate } : {}),
+        ...(efforts !== undefined ? { efforts } : {})
       }
     }
     return config.map((option) => option.category !== 'model' ? option : {
@@ -1257,7 +1297,8 @@ export class AcpDriver implements ChatDriver {
         const own = this.dialect.modelMeta?.(model._meta)
         const contextWindow = model.contextWindow ?? own?.contextWindow
         const costRate = model.costRate ?? own?.costRate
-        return { value: model.modelId, name: model.name, description: model.description, ...(contextWindow != null ? { contextWindow } : {}), ...(costRate != null ? { costRate } : {}) }
+        const efforts = own?.efforts
+        return { value: model.modelId, name: model.name, description: model.description, ...(contextWindow != null ? { contextWindow } : {}), ...(costRate != null ? { costRate } : {}), ...(efforts !== undefined ? { efforts } : {}) }
       }) }] : [])
     ]
     const next = [...config, ...legacy.filter((entry) => !config.some((one) => one.category === entry.category))]
@@ -1278,7 +1319,7 @@ export class AcpDriver implements ChatDriver {
 
   // An ack that only echoes the request still has to show the level just chosen.
   private acknowledgeConfig(request: Request): void {
-    const value = z.looseObject({ configId: z.string().optional(), value: z.string().optional(), modeId: z.string().optional(), modelId: z.string().optional() }).safeParse(request.params).data
+    const value = ConfigChange.safeParse(request.params).data
     const category = request.method === 'session/set_mode' ? 'mode' : request.method === 'session/set_model' ? 'model' : null
     const nextValue = value?.value ?? value?.modeId ?? value?.modelId
     const dropping = this.modelChange(request)
@@ -1303,12 +1344,18 @@ export class AcpDriver implements ChatDriver {
     const model = this.config.find((entry) => entry.category === 'model')
     const effort = this.config.find((entry) => entry.category === 'thought_level')
     const readOnlyMode = this.readOnlyPermissionMode()
-    const mappedModes = mode ? valuesOf(mode).flatMap((entry) => { const mapped = this.antumiMode(entry.value); return mapped && (!this.options.planOnly || mapped === 'plan') && (this.options.planOnly || !this.options.readOnly || mapped === readOnlyMode) ? [mapped] : [] }) : []
+    const mappedModes = mode ? valuesOf(mode).flatMap((entry) => {
+      const mapped = this.antumiMode(entry.value)
+      if (!mapped || (this.options.planOnly && mapped !== 'plan') || (!this.options.planOnly && this.options.readOnly && mapped !== readOnlyMode)) return []
+      return mapped === 'fullAccess' && !this.canUseFullAccess() ? [] : [mapped]
+    }) : []
     const withAuto = this.allowProcessAuto() && !mappedModes.includes('auto') ? [...mappedModes, 'auto'] : mappedModes
     const permissionModes = this.allowProcessBypass() && !withAuto.includes('bypass') ? [...withAuto, 'bypass'] : withAuto
     const commanded = Boolean(this.dialect.modeCommand)
+    const currentMode = mode ? this.antumiMode(mode.currentValue) : null
     this.state.set({
-      permissionMode: commanded ? this.held : this.inProcessBypass() ? 'bypass' : this.inProcessAuto() ? 'auto' : (mode ? this.antumiMode(mode.currentValue) : null),
+      permissionMode: commanded ? this.held : this.inProcessBypass() ? 'bypass' : this.inProcessAuto() ? 'auto'
+        : currentMode === 'fullAccess' && !this.fullAccessSelected ? null : currentMode,
       permissionModes: commanded ? this.commandModes() : permissionModes,
       model: model?.currentValue ?? null,
       models: model ? this.offered(valuesOf(model)).map((entry) => {
@@ -1316,7 +1363,7 @@ export class AcpDriver implements ChatDriver {
         const levels = entry.value === model.currentValue ? (live ? valuesOf(live) : []) : this.thoughts.get(entry.value)?.values
         // Use the same live choices as changeEffort when the catalog can still list an empty default.
         const listed = live && this.dialect.emptyEffort ? undefined : this.models.find((one) => one.id === entry.value)?.efforts
-        const efforts = listed ?? levels?.map((level) => this.effortValue(level.value)) ?? []
+        const efforts = listed ?? levels?.map((level) => this.effortValue(level.value)) ?? entry.efforts?.map((level) => this.effortValue(level)) ?? []
         return { id: entry.value, label: entry.name, description: entry.description ?? null, ...(entry.contextWindow != null ? { contextWindow: entry.contextWindow } : {}), ...(entry.costRate != null ? { costRate: entry.costRate } : {}), efforts, isDefault: entry.value === (this.catalogOnly ? (this.defaultModel ?? model.currentValue) : model.currentValue) }
       }) : [],
       effort: effort ? this.effortValue(effort.currentValue) : null
@@ -1327,6 +1374,10 @@ export class AcpDriver implements ChatDriver {
   private enforceLockedMode(): void {
     if (this.startError || !this.setup || this.initial.size || this.initialChoices.length || this.dialect.modeCommand) return
     const mode = this.config.find((entry) => entry.category === 'mode')
+    if (mode && this.dialect.modes.fullAccess === mode.currentValue && !this.fullAccessSelected && !this.changing()) {
+      this.startError = `${this.name} 未经选择进入 Full Access`
+      return
+    }
     if (this.options.planOnly && mode && mode.currentValue !== 'plan') {
       this.startError = `${this.name} 离开了仅规划模式`
     } else if (!this.options.planOnly && this.options.readOnly && mode && mode.currentValue !== this.nativeMode(this.readOnlyPermissionMode())) {
@@ -1375,7 +1426,13 @@ export class AcpDriver implements ChatDriver {
     if (update.sessionUpdate === 'available_commands_update') {
       // The extension's mode command is Antumi's to send: picked by hand, the mode would change behind the chat's back.
       const own = (name: string) => CHAT_PERMISSION_MODES.some((mode) => { const value = this.dialect.modes[mode]; return value !== undefined && Boolean(this.dialect.modeCommand?.(value).startsWith(`/${name} `)) })
-      this.state.set({ commands: (update.availableCommands ?? []).filter((command) => !own(command.name)).map((command) => ({ name: command.name, description: command.description, argumentHint: command.input?.hint ?? null, kind: command.kind === 'skill' ? 'skill' : 'command' })) }); return
+      const commands = (update.availableCommands ?? []).filter(command => !own(command.name)).map(command => {
+        const entry = { name: command.name, description: command.description, argumentHint: command.input?.hint ?? null }
+        if (entry.argumentHint === this.dialect.inlineSkillHint) return { ...entry, kind: 'skill' as const, inline: true }
+        return { ...entry, kind: command.kind === 'skill' ? 'skill' as const : 'command' as const }
+      })
+      this.state.set({ commands })
+      return
     }
     // Compactions past are replayed too, before the session is set up.
     if (update.sessionUpdate === 'session_info_update') {
@@ -1413,6 +1470,7 @@ export class AcpDriver implements ChatDriver {
           this.turn.separateText = false
         }
         this.turn.text += text
+        if (this.turn.runtimeError && text.trim()) this.turn.runtimeErrorHadOutput = true
       }
       const req = this.ensureTurnRequest()
       if (req) {
@@ -1442,13 +1500,19 @@ export class AcpDriver implements ChatDriver {
     if (!update.toolCallId) return
     if (this.turn) {
       const settled = update.status === 'completed' || update.status === 'failed'
+      const wasActive = this.turn.activeTools.has(update.toolCallId)
+      const alreadySettled = this.turn.settledTools.has(update.toolCallId)
       if (!settled) {
-        if (!this.turn.settledTools.has(update.toolCallId)) {
+        if (!alreadySettled) {
           const req = this.ensureTurnRequest()
           if (req) req.hadToolCall = true
+          if (this.turn.runtimeError && !wasActive) {
+            this.turn.runtimeErrorRetryTools ??= new Set()
+            this.turn.runtimeErrorRetryTools.add(update.toolCallId)
+          }
           this.turn.activeTools.add(update.toolCallId)
         }
-      } else if (!this.turn.settledTools.has(update.toolCallId)) {
+      } else if (!alreadySettled) {
         this.turn.settledTools.add(update.toolCallId)
         this.turn.activeTools.delete(update.toolCallId)
         const req = this.ensureTurnRequest()
@@ -1456,6 +1520,18 @@ export class AcpDriver implements ChatDriver {
         if (this.turn.activeTools.size === 0 && this.pending.size === 0 && !this.antumi.pending) {
           this.closeTurnRequest()
         }
+      }
+      if (update.status === 'failed') {
+        const runtimeError = this.dialect.toolRuntimeError?.(update.rawOutput) ?? null
+        if (runtimeError) {
+          this.turn.runtimeError = runtimeError
+          this.turn.runtimeErrorHadOutput = false
+          this.turn.runtimeErrorRetryTools?.clear()
+        }
+      } else if (update.status === 'completed' && this.turn.runtimeError && (this.turn.runtimeErrorRetryTools?.has(update.toolCallId) || (!wasActive && !alreadySettled))) {
+        this.turn.runtimeError = null
+        this.turn.runtimeErrorHadOutput = false
+        this.turn.runtimeErrorRetryTools?.clear()
       }
     }
     const block = this.turn?.block ? this.items.get(this.turn.block) : null
@@ -1755,7 +1831,7 @@ export class AcpDriver implements ChatDriver {
     const cacheRead = tokens.cachedReadTokens ?? null
     const cacheWrite = tokens.cachedWriteTokens ?? null
     const input = tokens.inputTokens + (this.dialect.inputIncludesCache ? 0 : (cacheRead ?? 0) + (cacheWrite ?? 0))
-    const output = tokens.outputTokens + (tokens.thoughtTokens ?? 0)
+    const output = tokens.outputTokens + (this.dialect.outputIncludesThought ? 0 : (tokens.thoughtTokens ?? 0))
     const model = this.config.find((entry) => entry.category === 'model')?.currentValue ?? null
     return {
       usage: { input, output },
@@ -1778,7 +1854,7 @@ export class AcpDriver implements ChatDriver {
     this.items.put({ id, kind: 'turn', state, error, durationMs: at - turn.began, ...used }, at)
     if (requests) this.turnRequests.push({ turn: id, requests })
     const limit = state === 'failed' && error ? this.dialect.usageLimit?.(error) ?? null : null
-    if (limit) this.items.usageLimit(`turn:${turn.ref}`, { message: error, resetsAt: limit.resetsAt }, at)
+    if (limit) this.items.usageLimit(`turn:${turn.ref}`, { ...limit, message: error }, at)
     if (turn.text) this.messages.push({ role: 'assistant', text: turn.text, eventKey: `chat:${turn.ref}:assistant`, complete: state === 'completed' })
     if (state === 'completed' && turn.plan && turn.text.trim()) this.offerPlan(turn.ref, turn.text.trim(), at)
     this.queue.turnEnded(state)

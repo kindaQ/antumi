@@ -7,6 +7,7 @@ Antumi 通过 ZCode 的 **app-server**（`zcode app-server --stdio`）接入 [ZC
 Z.ai 只发布桌面版安装包（dmg / exe），没有单独的 CLI 发行版。Antumi 先找 PATH 上的 `zcode`，没有再找桌面版（`zcode-cli.ts` 的 `findZCode`）：
 
 - **ZCode 桌面版**：不往 PATH 放 `zcode`。它自己运行 Agent 的方式是用应用的 Electron 以 Node 身份（`ELECTRON_RUN_AS_NODE=1`）跑内置的 `resources/glm/zcode.cjs`（ZCode 仓库 `docs/runtime-tools/agent-electron-node-runtime.md`），Antumi 照做：macOS 找 `/Applications` 和 `~/Applications` 下的 `ZCode.app`，Windows 找安装程序的两个默认位置 `%LOCALAPPDATA%\Programs\ZCode` 和 `%ProgramFiles%\ZCode`（装到别处的找不到，可改装 `zcode-app-cli`）。macOS 上用的是应用里的 `Contents/Frameworks/ZCode Helper.app` 而不是主程序 `Contents/MacOS/ZCode`，和桌面版一致（它的 Agent 跑在 utilityProcess 里，`process.execPath` 就是 Helper）：Agent 用自己的 `process.execPath` 启动内置插件的 MCP 服务器（documents、spreadsheets、pdf 等，ZCode 的 `official-plugin-runtime.ts`），Helper 是后台程序（`LSUIElement`），主程序不是，用主程序时每个 MCP 服务器都会在程序坞里出现一个图标。找不到 Helper 时退回主程序。这个脚本只在自己旁边找内置的服务商文件，桌面版放在 `resources/config/provider/zcode-builtin.json`，所以 Antumi 用 `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` 指过去；ZCode 要求它和 `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` 同时给，后者给用户自己的 `~/.zcode/v2/provider_config.json`。Agent 跑的命令里没有 `ELECTRON_RUN_AS_NODE`（4.0.0 实测），不会影响它启动的 Electron 应用。升级跟着桌面版走，外部智能体 里不提供升级。
+- PATH 上的 `zcode` 可能是桌面版自己的 Electron 可执行文件（比如指向 `ZCode.app/Contents/MacOS/zcode` 的软链），并不是命令行。Antumi 会认出来，改用同一应用里的 `zcode.cjs` 按上面的方式启动；否则 Antumi 的 core 带着 `ELECTRON_RUN_AS_NODE=1` 运行它时，它会把 `app-server` 当成脚本路径。
 - **`zcode-app-cli`**：社区维护的 npm 包，打包了桌面版同一个运行时，`npm install -g zcode-app-cli@latest`。设置 → 外部智能体 缺少 ZCode 时提供的就是这条命令，升级也按 npm 包走。
 - **从源码构建**：见 ZCode 仓库的 `apps/zcode-cli/docs/usage/01-quickstart.md`。
 
@@ -66,6 +67,7 @@ ZCode 运行 MCP 工具前都会问，Antumi 自己那些只读的工具（预�
 - 分叉对话用移交，不用 ZCode 的 `forkAssistant`：它以行号分叉，Antumi 没有对应的名字。
 - 技能库不交给 ZCode：它只从自己的设置文件加载技能。
 - 完整的模型列表靠 `session/resume` 的应答带出来，这是 ZCode 的实现行为而不是协议承诺（运行时 0.17.0、0.18.0 都如此）；它要是也只报当前模型，Antumi 的模型菜单就只剩一个。
+- `zcode login` 登录后由 ZCode 3.12+ 内置账号服务商提供的模型（BigModel / Z.AI 的 GLM）不出现在 Antumi 的模型菜单里：这些服务商的账号配置和每轮请求的鉴权头由 ZCode 桌面宿主下发给它的 app-server，而 Antumi 不读取 ZCode 加密保存的凭据。要在 Antumi 里用 GLM，请在「设置 → 模型服务商」添加「智谱 GLM Coding Plan」或「Z.ai GLM Coding Plan」，再在 ZCode 会话里选中它。
 
 ## 服务商
 

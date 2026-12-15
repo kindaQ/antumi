@@ -6,7 +6,7 @@ import { AcpDriver } from '../acp/acp-driver'
 import { clearMcpReadyFile, mcpReadyFile, mcpReadyWithin, mcpServerReporting } from '../mcp-ready-file'
 import { Rejection } from '../../rejection'
 import { geminiDialect } from './gemini-dialect'
-import { detectGemini, geminiAuthEnv, geminiCatalog, geminiInstallation, geminiSignedIn, requireGemini } from './gemini-cli'
+import { detectGemini, geminiCatalog, geminiInstallation, geminiSessionEnv, geminiSignedIn, requireGemini } from './gemini-cli'
 import { readGeminiUsage } from './gemini-usage'
 
 const readyFile = (stage: Parameters<typeof mcpReadyFile>[0]) => mcpReadyFile(stage, 'gemini')
@@ -33,7 +33,7 @@ export const gemini: AgentAdapter = {
   // Gemini 0.66.0 streams history after acknowledging load, with no end marker (#29707).
   session: { preassignedId: false, folderBound: true, nativeFork: 'none', nativeResume: false },
   startTimeoutMs: 60_000, mcpApproval: 'antumi',
-  catalog: geminiCatalog, detect: detectGemini, signedIn: geminiSignedIn, usage: readGeminiUsage,
+  catalog: geminiCatalog, detect: detectGemini, detectChecksDefaultSignIn: true, signedIn: geminiSignedIn, usage: readGeminiUsage,
   installation: geminiInstallation, installWithoutApplication: true,
   launch: {
     mcp: (server, stage) => {
@@ -42,10 +42,12 @@ export const gemini: AgentAdapter = {
       const { ELECTRON_RUN_AS_NODE, ...env } = server.env ?? {}
       return mcpServerReporting({ ...server, ...(ELECTRON_RUN_AS_NODE ? { command: 'node', env } : {}) }, readyFile(stage), stage.planOnly, true)
     },
-    prepare: async (stage) => {
+    prepare: async (stage, _mcp, launch) => {
       const command = await requireGemini()
-      const env = await geminiAuthEnv()
-      if (!env) throw new Rejection('gemini-sign-in-required', '请先在终端运行 gemini 登录 Google 账号，或设置 GEMINI_API_KEY')
+      const env = await geminiSessionEnv(stage.sessionsRoot, launch.isolatedHistory)
+      if (!env) throw new Rejection('gemini-sign-in-required', launch.isolatedHistory
+        ? '请先在 Gemini CLI 的隔离目录登录 Google 账号，或为该目录配置 API Key 登录'
+        : '请先在终端运行 gemini 登录 Google 账号，或设置 GEMINI_API_KEY')
       await clearMcpReadyFile(readyFile(stage))
       return { command, env }
     },

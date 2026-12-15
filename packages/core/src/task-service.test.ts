@@ -13,7 +13,7 @@ import { claudeEditDenials, claudeReadRules } from './agents/claude/claude-comma
 import { AttachmentStore } from './attachment-store'
 import { ConversationService } from './conversation-service'
 import { ConversationStore } from './conversation-store'
-import { fakeChatDaemon } from './fake-chat-agent'
+import { fakeChatDaemon, forgetTestChats } from './fake-chat-agent'
 import { gifBytes, pngBytes } from './image-fixtures'
 import { ProjectRegistry } from './project-registry'
 import { CredentialStore } from './credential-store'
@@ -145,6 +145,7 @@ describe('TaskService', () => {
       await schedules.tick()
       await schedules.stop()
     }
+    forgetTestChats(conversations)
     runs.close()
     projects.close()
     conversationsStore.close()

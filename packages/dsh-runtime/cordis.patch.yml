@@ -12,9 +12,8 @@
   config:
     defaultPreset: workspace-write
     presets:
-      read-only: { sandbox: read-only, approval: never }
+      read-only: { sandbox: read-only, approval: ask }
       workspace-write: { sandbox: workspace-write, approval: ask }
-      antumi-auto: { sandbox: workspace-write, approval: never }
       danger-full-access: { sandbox: danger-full-access, approval: never }
 - insert:
     - id: antumi-filesystem

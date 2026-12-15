@@ -79,6 +79,19 @@ describe('a task a conversation handed out', () => {
     expect(taskCallStep(work, input)).toEqual(step)
   })
 
+  it.each([
+    ['queued', { kind: 'failed', error: TASK_CALL_GONE }],
+    ['starting', { kind: 'failed', error: TASK_CALL_GONE }],
+    ['running', { kind: 'failed', error: TASK_CALL_GONE }],
+    ['awaiting', { kind: 'failed', error: TASK_CALL_GONE }],
+    ['review', { kind: 'failed', error: TASK_CALL_GONE }],
+    ['failed', { kind: 'none' }],
+    ['done', { kind: 'none' }],
+    ['cancelled', { kind: 'none' }]
+  ] as const)('a deleted task turns %s into a single failure and stops once failed or ended', (state, step) => {
+    expect(taskCallStep(call({ state }), facts({ task: null, chat: null }))).toEqual(step)
+  })
+
   it('tells its agent who adds what', () => {
     expect(taskFollowUpMessage(' 也改注册页 ', 'caller')).toContain('派出这个任务的会话补充了要求：\n\n也改注册页')
     expect(taskFollowUpMessage('按钮颜色不对', 'user')).toContain('用户验收时打回了这个任务')

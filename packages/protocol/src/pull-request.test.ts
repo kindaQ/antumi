@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { PullRequestLink, checkAcceptOnMerge, mergeMethodsFor, pullRequestNoun } from './pull-request'
+import { PullRequestLink, checkAcceptOnMerge, mergeMethodsFor, pullRequestNoun, supportsDraftPullRequest } from './pull-request'
 import type { Task, TaskStatus } from './task'
 
 const repo = (path: string, reference = false): Task['repos'][number] => ({ path, worktreePath: null, branch: null, startRef: null, start: null, ...(reference ? { reference } : {}) })
@@ -55,6 +55,12 @@ describe('pull requests on GitLab', () => {
   it('merges by the ways each host has, and calls it by its name', () => {
     expect(mergeMethodsFor('github')).toEqual(['squash', 'merge', 'rebase'])
     expect(mergeMethodsFor('gitlab')).toEqual(['squash', 'merge'])
+    expect(mergeMethodsFor('cnb')).toEqual([])
+    expect(supportsDraftPullRequest('cnb')).toBe(false)
+    expect(supportsDraftPullRequest('github')).toBe(true)
+    expect(supportsDraftPullRequest('gitlab')).toBe(true)
+    expect(pullRequestNoun('cnb')).toBe('PR')
+    expect(PullRequestLink.safeParse({ ...stored, repo: { host: 'cnb', owner: 'team/sub', name: 'app' } }).success).toBe(true)
     expect(pullRequestNoun('gitlab')).toBe('MR')
     expect(pullRequestNoun('github')).toBe('PR')
     expect(pullRequestNoun(undefined)).toBe('PR')

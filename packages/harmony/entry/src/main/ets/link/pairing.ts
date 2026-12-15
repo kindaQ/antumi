@@ -129,7 +129,7 @@ export function openingJson(opening: MobileOpening): string {
 }
 
 export function helloJson(hello: MobileHello): string {
-  return JSON.stringify({ name: hello.name, platform: hello.platform, app: hello.app })
+  return JSON.stringify({ name: hello.name, platform: hello.platform, app: hello.app, reads: ['agent-openclaw'] })
 }
 
 function welcomeOf(value: JsonRecord): Welcome | null {

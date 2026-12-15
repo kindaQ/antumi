@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Task } from '@antumi/protocol'
-import { startBlockerOf, startModeOf } from './task-start'
+import { newTaskMode, offersStartChoice, startBlockerOf, startModeOf } from './task-start'
 
 function task(overrides: Partial<Task> = {}): Task {
   return {
@@ -47,5 +47,21 @@ describe('starting a task from the phone', () => {
     expect(startBlockerOf(task({ agent: null }), {})).toBe('missing-agent')
     expect(startBlockerOf(task({ repos: [] }), {})).toBe('missing-repo')
     expect(startBlockerOf(task({ status: 'running' }), {})).toBe('not-pending')
+  })
+})
+
+describe('how a new task starts', () => {
+  it('offers plan or run only where the agent has both', () => {
+    expect(offersStartChoice(['ask', 'plan', 'acceptEdits'])).toBe(true)
+    expect(offersStartChoice(['ask', 'acceptEdits'])).toBe(false)
+    expect(offersStartChoice(['plan'])).toBe(false)
+  })
+
+  it('sends no mode to plan first, and a run mode the agent takes to run', () => {
+    const modes = ['ask', 'plan', 'acceptEdits'] as const
+    expect(newTaskMode('plan', modes, 'acceptEdits')).toBeUndefined()
+    expect(newTaskMode('run', modes, 'acceptEdits')).toBe('acceptEdits')
+    expect(newTaskMode('run', modes, 'plan')).toBe('ask')
+    expect(newTaskMode('run', ['ask', 'acceptEdits'], 'acceptEdits')).toBeUndefined()
   })
 })

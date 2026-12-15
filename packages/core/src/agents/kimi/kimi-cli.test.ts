@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { detectKimi, kimiCompatible, kimiInstallation } from './kimi-cli'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { detectKimi, kimiCompatible, kimiInstallation, prepareKimiHistory } from './kimi-cli'
 import { kimi } from './kimi-adapter'
 
 let root: string
@@ -24,6 +24,24 @@ describe('Kimi Code CLI', () => {
     expect(await detectKimi(root, process.platform)).toMatchObject({ status: 'unknown', problem: 'probe-failed' })
     executable("console.log('2.3.2')")
     expect(await detectKimi(root, process.platform)).toEqual({ status: 'ok', version: '2.3.2', path: path.join(root, 'kimi'), signedIn: null })
+  })
+
+  it('shares the login directory while keeping the default session index out of the isolated home', async () => {
+    const native = path.join(root, 'native')
+    mkdirSync(path.join(native, 'credentials'), { recursive: true })
+    writeFileSync(path.join(native, 'config.toml'), 'default_model = "test"')
+    writeFileSync(path.join(native, 'session_index.jsonl'), '{"sessionId":"native-thread"}\n')
+    vi.stubEnv('KIMI_CODE_HOME', native)
+    try {
+      const { KIMI_CODE_HOME: home } = await prepareKimiHistory(path.join(root, 'sessions'))
+      expect(home).toBe(path.join(root, 'agent-homes', 'kimi'))
+      expect(readFileSync(path.join(home!, 'config.toml'), 'utf8')).toBe('default_model = "test"')
+      expect(realpathSync(path.join(home!, 'credentials'))).toBe(realpathSync(path.join(native, 'credentials')))
+      expect(existsSync(path.join(home!, 'session_index.jsonl'))).toBe(false)
+      expect(existsSync(path.join(home!, 'sessions'))).toBe(false)
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   it('offers the official npm package on each platform and starts ACP without shell flags or a prompt', () => {

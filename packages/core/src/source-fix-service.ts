@@ -83,7 +83,7 @@ export const OBSERVE_LIMIT_MS = 30 * DAY_MS
 // How long after each failed try at sending what core owes the agent after the handover the next is
 // made; one more failing hands it to the user. An agent at capacity or starting is waited out uncounted.
 const REOPEN_BACKOFF_MS = [60_000, 5 * 60_000, 15 * 60_000]
-const REOPEN_WAITS = new Set(['agent-capacity', 'run-in-progress', 'chat-starting', 'chat-busy'])
+const REOPEN_WAITS = new Set(['agent-capacity', 'run-in-progress', 'chat-starting', 'chat-busy', 'provider-route-busy'])
 const NO_HANDBACKS: PullHandbacks = { counts: {}, checks: [], reviews: [] }
 export const REWORKING = '事项被打回，正在返工'
 // A pull request is reviewed in the investigation itself: a task would open a second one beside it.
@@ -351,7 +351,7 @@ export class SourceFixService {
         // A pull request whose state cannot be read just now: the push is tried again next pass.
         const state = error instanceof Rejection && error.reason === 'source-fix-taken-over' ? 'handed-over'
           : error instanceof Rejection && error.reason === 'source-already-imported' ? 'skipped'
-          : error instanceof Rejection && ['agent-capacity', 'dependencies-unfinished', 'source-investigation-busy', 'run-in-progress'].includes(error.reason) ? 'preparing'
+          : error instanceof Rejection && ['agent-capacity', 'dependencies-unfinished', 'source-investigation-busy', 'run-in-progress', 'provider-route-busy'].includes(error.reason) ? 'preparing'
           : error instanceof Rejection && error.reason === 'pull-request-status-unknown' && record.state === 'opening-pr' ? 'opening-pr'
             : error instanceof Rejection && ['delivery-uncertain', 'chat-stop-timeout', 'source-setup-interrupted', 'pull-request-merged', 'pull-request-not-open'].includes(error.reason) ? 'waiting-user' : 'failed'
         this.update(record, { state, message: error instanceof Error ? error.message : String(error) })

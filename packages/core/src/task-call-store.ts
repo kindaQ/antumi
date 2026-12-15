@@ -14,6 +14,15 @@ export class TaskCallStore {
       : this.db.prepare('SELECT data FROM task_calls ORDER BY rowid DESC').all()
     return rows.map((row) => TaskCall.parse(JSON.parse(String(row.data))))
   }
+  // The calls that may still have something to do or tell; a settled one is only listed by its caller.
+  unsettled(): TaskCall[] {
+    return this.db.prepare('SELECT data FROM task_calls WHERE settled = 0 ORDER BY rowid DESC').all().map((row) => TaskCall.parse(JSON.parse(String(row.data))))
+  }
+  // Over and told: done, cancelled, or failed with its task deleted, its caller told and asked nothing.
+  // Any later write takes it back into the passes (patch).
+  settle(id: string): void {
+    this.db.prepare('UPDATE task_calls SET settled = 1 WHERE id = ?').run(id)
+  }
   find(id: string): TaskCall | null {
     const row = this.db.prepare('SELECT data FROM task_calls WHERE id = ?').get(id)
     return row ? TaskCall.parse(JSON.parse(String(row.data))) : null
@@ -33,7 +42,7 @@ export class TaskCallStore {
   }
   patch(id: string, fields: Partial<TaskCall>): TaskCall {
     const call = TaskCall.parse({ ...this.get(id), ...fields, updatedAt: Date.now() })
-    this.db.prepare('UPDATE task_calls SET data = ? WHERE id = ?').run(JSON.stringify(call), id)
+    this.db.prepare('UPDATE task_calls SET data = ?, settled = 0 WHERE id = ?').run(JSON.stringify(call), id)
     return call
   }
 }

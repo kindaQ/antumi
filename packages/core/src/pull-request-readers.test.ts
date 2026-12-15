@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { PullRequestEligibility, PullRequestLink } from '@antumi/protocol'
 import { eligibilityFor, hostsRead, linkFor, linksFor } from './pull-request-readers'
 
-const link = (host: 'github' | 'gitlab', repoPath = `/${host}`): PullRequestLink => ({
+const link = (host: 'github' | 'gitlab' | 'cnb', repoPath = `/${host}`): PullRequestLink => ({
   taskId: 't', repoPath, repo: host === 'github' ? { host, owner: 'o', name: 'r' } : { host, owner: 'g/s', name: 'r', origin: 'https://git.example.com' },
   number: 1, url: 'https://example.com/1', headBranch: 'b', base: 'main', status: null, problem: null, fetchedAt: null, refreshing: false
 })
@@ -19,6 +19,18 @@ describe('what each client is sent of the pull requests', () => {
     expect(hostsRead(newer)).toEqual(['github', 'gitlab'])
     expect(() => linkFor(older, link('gitlab'))).toThrow(expect.objectContaining({ reason: 'pull-request-not-github' }))
     expect(linkFor(newer, link('gitlab')).repo.host).toBe('gitlab')
+  })
+
+  it('gates CNB independently from GitLab for both links and eligibility', () => {
+    const cnb = { reads: new Set(['pull-requests-cnb']) }
+    const links = [link('github'), link('gitlab'), link('cnb')]
+    expect(linksFor(newer, links).map((each) => each.repo.host)).toEqual(['github', 'gitlab'])
+    expect(linksFor(cnb, links).map((each) => each.repo.host)).toEqual(['github', 'cnb'])
+    expect(hostsRead(cnb)).toEqual(['github', 'cnb'])
+    expect(() => linkFor(newer, link('cnb'))).toThrow(expect.objectContaining({ reason: 'pull-request-not-github' }))
+    const entry: PullRequestEligibility = { repoPath: '/cnb', repo: link('cnb').repo, headBranch: 'b', base: 'main', baseFallback: null, needsPush: true, blocker: null, existing: null }
+    expect(eligibilityFor(newer, [entry])[0]).toMatchObject({ repo: null, blocker: 'not-github', needsPush: false })
+    expect(eligibilityFor(cnb, [entry])).toEqual([entry])
   })
 
   it('tells an older client a GitLab repo is on no host it knows', () => {

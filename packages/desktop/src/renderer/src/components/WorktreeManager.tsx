@@ -53,8 +53,8 @@ function RowState({ row, cleaning, failure }: { row: WorktreeRow; cleaning: RowC
     const text = t('WorktreeManager.notCleaned', { reason: reasonText(failure, failure) })
     return <span className="worktree-state" data-failed title={text}>{text}<SupportActions error={text} /></span>
   }
-  const state = worktreeState(row)
-  return <span className="worktree-state" data-warn={state.warn || undefined}>{state.text}</span>
+  const { text, warn } = worktreeState(row)
+  return <span className="worktree-state" title={text} data-warn={warn || undefined}>{text}</span>
 }
 
 function Row({ row, now, checked, onToggle, cleaning, failure, locked }: { row: WorktreeRow; now: number; checked: boolean | null; onToggle: () => void; cleaning?: RowCleaning; failure?: string; locked: boolean }) {

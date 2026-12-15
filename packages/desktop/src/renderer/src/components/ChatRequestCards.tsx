@@ -1,6 +1,7 @@
 import { localized, t, tr } from '../i18n'
 import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { ALLOW_SITE_ALWAYS, isHostApproval, isTerminalRunTool, terminalToolKind, type ChatDecision, type ChatItem, type ChatPermissionMode, type ChatQuestion } from '@antumi/protocol'
+import { ALLOW_SITE_ALWAYS, isHostApproval, isTerminalRunTool, terminalToolKind, type ChatDecision, type ChatItem, type ChatPermissionMode, type ChatQuestion, type Conversation } from '@antumi/protocol'
+import { useMemberModeHint } from '../agent-call-mode'
 import { antumiToolPresentation, antumiToolTitle, type SavedAgents } from '../antumi-tool-presentation'
 import { choiceAction, choiceText, chosenText, isPlainDeny } from '../approval-choice-text'
 import { extractApprovalDocument, type ApprovalDocument } from '../approval-document'
@@ -160,7 +161,8 @@ function approvalOptions(item: ApprovalItem): ApprovalOption[] {
   }))
 }
 
-export function ChatApprovalCard({ conversationId, item, tool, singleApproval = false, autoFocus = true }: { conversationId: string; item: ApprovalItem; tool: ToolItem | undefined; singleApproval?: boolean; autoFocus?: boolean }) {
+// conversation: the one it waits in, which says whether it is a delegated member's.
+export function ChatApprovalCard({ conversationId, item, tool, singleApproval = false, autoFocus = true, conversation }: { conversationId: string; item: ApprovalItem; tool: ToolItem | undefined; singleApproval?: boolean; autoFocus?: boolean; conversation?: Conversation }) {
   const { busy, respond } = useResponder(conversationId, item.requestId)
   const [reason, setReason] = useState('')
   const options = approvalOptions(item).filter((option) => !singleApproval || (option.decision !== 'allowForSession' && !item.choices?.find((choice) => choice.id === option.choice)?.grants.some((grant) => grant.behavior === 'allow')))
@@ -168,6 +170,7 @@ export function ChatApprovalCard({ conversationId, item, tool, singleApproval = 
   const current = options.find((option) => option.key === picked) ?? options[0]
   // Nothing here remembers anything, so the same kind of call will ask again.
   const remembersNothing = item.choices !== undefined && !item.choices.some((choice) => choice.grants.length > 0)
+  const memberHint = useMemberModeHint(conversation)
   const reasonInput = useRef<HTMLInputElement>(null)
   const card = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -282,7 +285,7 @@ export function ChatApprovalCard({ conversationId, item, tool, singleApproval = 
           </div>
         ))}
       </div>
-      {!singleApproval && remembersNothing && <p className="chat-request-detail muted">{t('ChatRequestCards.noRuleCanBeSavedForThisRequest')}</p>}
+      {!singleApproval && remembersNothing && <p className="chat-request-detail muted">{memberHint ?? t('ChatRequestCards.noRuleCanBeSavedForThisRequest')}</p>}
       <div className="chat-approve-footer">
         <span className="chat-approve-hint">{t('ChatRequestCards.numberKeysToSelectEnterToSubmit')}</span>
         <button type="button" className="button primary" disabled={busy || !current} onClick={submit}>

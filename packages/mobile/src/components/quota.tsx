@@ -3,23 +3,24 @@ import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { QUOTA_STALE_MS, newApiQuotaText, usageAccount, usageLevel, type AgentUsage, type ModelProvider, type ProviderPlanUsage, type UsageWindow } from '@antumi/protocol'
 import { ago, locale, t } from '../i18n'
 import { agentName } from '../labels'
-import { hasNewApiQuota, hasPlanUsage, planErrorText, quotaProviders, resetText, shownProviderPlans, shownQuotas, usedText, windowName } from '../quota-text'
+import { hasPlanUsage, planErrorText, quotaProviders, quotaRows, resetText, usedText, windowName, type QuotaRow } from '../quota-text'
 import { useSession } from '../session'
 import { radius, space, type, useTheme, type Theme } from '../theme'
-import { AgentMark } from './agent-mark'
-import { Sheet } from './sheet'
-import { pop } from '../navigation'
-import { AgentAvatar, Card, Screen, tap } from './ui'
+import { pop, push } from '../navigation'
+import { AgentAvatar, Card, ListGroup, RowDivider, Screen, tap } from './ui'
 
-// Each agent's usage limits on the computer: a strip of the tightest ones, and a card per agent.
+// Each agent's usage limits on the computer: a row per agent or provider in the 我的 tab, opening a
+// card per window on its own screen.
 
-// Resets count down, so what is shown is redrawn as time passes.
-export function useNow(intervalMs = 60_000): number {
+// Resets count down, so what is shown is redrawn as time passes; active false while nobody sees it.
+export function useNow(intervalMs = 60_000, active = true): number {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
+    if (!active) return
+    setNow(Date.now())
     const timer = setInterval(() => setNow(Date.now()), intervalMs)
     return () => clearInterval(timer)
-  }, [intervalMs])
+  }, [intervalMs, active])
   return now
 }
 
@@ -27,63 +28,6 @@ export function useNow(intervalMs = 60_000): number {
 function toneColor(theme: Theme, usedPercent: number, normal: string): string {
   const level = usageLevel(usedPercent)
   return level === 'critical' ? theme.danger : level === 'warning' ? theme.waiting : normal
-}
-
-// One chip per agent or provider, its tightest window; tapped, every window of every agent and provider.
-export function QuotaStrip() {
-  const theme = useTheme()
-  const usage = useSession((s) => s.usage)
-  const now = useNow()
-  const [open, setOpen] = useState(false)
-  const providers = quotaProviders(useSession((s) => s.providers))
-  const planChips = shownProviderPlans(providers, now)
-  const newApiProviders = providers.filter(hasNewApiQuota)
-  const shown = shownQuotas(usage, now)
-  if (shown.length === 0 && planChips.length === 0 && newApiProviders.length === 0) return null
-  return (
-    <>
-      <Pressable accessibilityRole="button" accessibilityLabel={t('quota')} onPress={() => { tap(); setOpen(true) }} style={styles.strip}>
-        {shown.map(({ usage: each, verdict: { window } }) => {
-          const reset = resetText(window, now, true)
-          return (
-            <View key={`${each.agent}:${each.account ?? ''}`} style={[styles.chip, { backgroundColor: theme.raised }]}>
-              <AgentMark agent={each.agent} size={13} color={theme.text} />
-              <Text style={[type.caption, styles.percent, { color: toneColor(theme, window.usedPercent, theme.text) }]}>
-                {window.usedPercent >= 100 ? t('quotaSpent') : `${Math.round(window.usedPercent)}%`}
-              </Text>
-              {reset ? <Text style={[type.caption, { color: theme.textMuted }]} numberOfLines={1}>· {reset}</Text> : null}
-            </View>
-          )
-        })}
-        {planChips.map(({ provider, window }) => {
-          const reset = window ? resetText(window, now, true) : ''
-          return (
-            <View key={provider.id} style={[styles.chip, { backgroundColor: theme.raised }]}>
-              <Text style={[type.caption, styles.shrink, { color: theme.text }]} numberOfLines={1}>{provider.name}</Text>
-              {window ? (
-                <>
-                  <Text style={[type.caption, styles.percent, { color: toneColor(theme, window.usedPercent, theme.text) }]}>
-                    {window.usedPercent >= 100 ? t('quotaSpent') : `${Math.round(window.usedPercent)}%`}
-                  </Text>
-                  {reset ? <Text style={[type.caption, { color: theme.textMuted }]} numberOfLines={1}>· {reset}</Text> : null}
-                </>
-              ) : (
-                <Text style={[type.caption, styles.percent, { color: theme.danger }]}>!</Text>
-              )}
-            </View>
-          )
-        })}
-        {newApiProviders.map((provider) => <View key={provider.id} style={[styles.chip, { backgroundColor: theme.raised }]}>
-          <Text style={[type.caption, styles.shrink, { color: theme.text }]} numberOfLines={1}>{provider.name}</Text>
-        </View>)}
-      </Pressable>
-      {open ? (
-        <Sheet title={t('quota')} onClose={() => setOpen(false)}>
-          <QuotaCards usage={usage} now={now} providers={providers} />
-        </Sheet>
-      ) : null}
-    </>
-  )
 }
 
 function WindowRow({ window, now }: { window: UsageWindow; now: number }) {
@@ -152,6 +96,41 @@ export function QuotaCards({ usage, now, providers }: { usage: readonly AgentUsa
       </Card>)}</>
 }
 
+// One line per agent account or provider, by its tightest window; each opens its full reading.
+export function QuotaRows({ title, now }: { title: string; now: number }) {
+  const usage = useSession((s) => s.usage)
+  const providers = useSession((s) => s.providers)
+  const rows = quotaRows(usage, providers, now)
+  if (rows.length === 0) return null
+  return <ListGroup title={title}>{rows.map((row) => <QuotaLine key={row.target} row={row} now={now} />)}</ListGroup>
+}
+
+function QuotaLine({ row, now }: { row: QuotaRow; now: number }) {
+  const theme = useTheme()
+  const window = row.window
+  const reset = window ? resetText(window, now, true) : ''
+  const detail = window ? [windowName(window), reset].filter(Boolean).join(' · ') : row.lines.join(' · ')
+  return (
+    <Pressable accessibilityRole="button" onPress={() => { tap(); push({ name: 'quota', target: row.target }) }}
+      style={({ pressed }) => [styles.line, { backgroundColor: pressed ? theme.press : 'transparent' }]}>
+      <RowDivider inset={LINE_PADDING} />
+      <View style={styles.cardHead}>
+        <Text style={[type.rowTitle, styles.flex, { color: theme.text }]} numberOfLines={1}>{row.name}</Text>
+        {window ? <Text style={[type.rowSub, styles.percent, { color: toneColor(theme, window.usedPercent, theme.text) }]}>{Math.round(Math.min(100, window.usedPercent))}%</Text> : null}
+      </View>
+      {window ? (
+        <View style={[styles.thin, { backgroundColor: theme.raised }]}>
+          <View style={[styles.thinFill, { width: `${Math.min(100, Math.max(2, window.usedPercent))}%`, backgroundColor: toneColor(theme, window.usedPercent, theme.text) }]} />
+        </View>
+      ) : null}
+      {detail ? <Text style={[type.meta, { color: theme.text3 }]} numberOfLines={2}>{detail}</Text> : null}
+      {row.error ? <Text style={[type.meta, { color: theme.danger }]}>{row.error}</Text> : null}
+    </Pressable>
+  )
+}
+
+const LINE_PADDING = 14
+
 export function QuotaScreen({ target }: { target: string }) {
   const usage = useSession((s) => s.usage)
   const now = useNow()
@@ -173,13 +152,14 @@ export function QuotaWarning({ text }: { text: string }) {
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   shrink: { flexShrink: 1 },
-  strip: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm, paddingTop: space.sm },
-  chip: { flexDirection: 'row', alignItems: 'center', gap: 5, height: 28, paddingHorizontal: 10, borderRadius: radius.pill, maxWidth: '100%' },
   percent: { fontWeight: '600' },
   cardHead: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
   window: { gap: 7 },
   windowHead: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
   track: { height: 5, borderRadius: radius.pill, overflow: 'hidden' },
   fill: { height: 5, borderRadius: radius.pill },
+  line: { paddingHorizontal: LINE_PADDING, paddingVertical: 10, gap: 6, minHeight: 52 },
+  thin: { height: 4, borderRadius: radius.pill, overflow: 'hidden' },
+  thinFill: { height: 4, borderRadius: radius.pill },
   warning: { borderRadius: radius.md, paddingHorizontal: space.md, paddingVertical: space.sm }
 })

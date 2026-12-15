@@ -52,6 +52,7 @@ export function serverEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   for (const name of Object.values(GEMINI_RELAY_ENV)) delete rest[name]
   const {
     [PROVIDER_KEY_ENV]: _key, [PROVIDER_MARK_ENV]: _mark, ANTHROPIC_AUTH_TOKEN: _token, ANTHROPIC_API_KEY: _apiKey,
+    OPENAI_API_KEY: _openaiKey, OPENCODE_GO_API_KEY: _goKey, OPENCODE_ZEN_API_KEY: _zenKey, GOOGLE_API_KEY: _googleKey,
     GEMINI_API_KEY: _geminiKey, GOOGLE_GEMINI_BASE_URL: _geminiUrl,
     ZCODE_DATA_BASE_DIR: _data, ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: _providers, ZCODE_CLI_CREDENTIALS_FILE: _credentials,
     ...clean

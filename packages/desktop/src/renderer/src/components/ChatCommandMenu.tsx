@@ -9,8 +9,9 @@ const ANTUMI_LABEL = () => t('ChatCommandMenu.myCommands')
 
 type InputProps = Pick<TextareaHTMLAttributes<HTMLTextAreaElement>, 'aria-autocomplete' | 'aria-expanded' | 'aria-controls' | 'aria-activedescendant'>
 
-function CommandOption({ entry, id, active, onHover, onPick }: {
+function CommandOption({ entry, prefix, id, active, onHover, onPick }: {
   entry: CommandEntry
+  prefix: '/' | '$'
   id: string
   active: boolean
   onHover: () => void
@@ -36,7 +37,7 @@ function CommandOption({ entry, id, active, onHover, onPick }: {
       }}
       onClick={onPick}
     >
-      <span className="chat-command-option-name mono">/{entry.name}</span>
+      <span className="chat-command-option-name mono">{prefix}{entry.name}</span>
       {entry.argumentHint && <span className="chat-command-option-hint mono">{entry.argumentHint}</span>}
       <span className="chat-command-option-description">{entry.description}</span>
     </li>
@@ -71,15 +72,17 @@ export function useChatCommandMenu({ text, caret = text.length, mentions = [], e
   const [closedAt, setClosedAt] = useState<string | null>(null)
   const range = commandRange(text, caret, mentions)
   const query = range?.query ?? null
+  const prefix = range?.leadingSlash ? '/' : '$'
+  const bareDollar = range !== null && query === '' && text[range.start] === '$'
   const shown = useMemo(() => {
     const matches = range === null ? [] : matchCommands(offeredCommands(entries, range), range.query)
     const agent = matches.flatMap((entry) => entry.source === 'agent' ? [entry] : [])
     return [...matches.filter((entry) => entry.source === 'antumi'), ...agent.filter((entry) => entry.kind !== 'skill'), ...agent.filter((entry) => entry.kind === 'skill')]
-  }, [entries, range?.leading, query, getLocale()])
+  }, [entries, range?.leadingSlash, query, getLocale()])
   // Mid-text, a list still loading would take the Enter meant to send the message.
-  const open = !suppressed && query !== null && text !== closedAt && (shown.length > 0 || (loading && range?.leading === true))
+  const open = !suppressed && query !== null && text !== closedAt && (shown.length > 0 || (loading && range?.leadingSlash === true))
   const active = Math.min(highlight, shown.length - 1)
-  useEffect(() => setHighlight(0), [query, range?.leading])
+  useEffect(() => setHighlight(0), [query, range?.leadingSlash])
   useEffect(() => {
     if (query === null) setClosedAt(null)
   }, [query])
@@ -95,7 +98,7 @@ export function useChatCommandMenu({ text, caret = text.length, mentions = [], e
   const pick = (entry: CommandEntry, complete: boolean) => {
     if (!range) return
     const hasTrailing = text.slice(range.end).trim() !== ''
-    const selected = commandSelection(entry, complete || ((completeOnly || !range.leading || hasTrailing) && entry.source === 'agent'))
+    const selected = commandSelection(entry, complete || ((completeOnly || !range.leadingSlash || hasTrailing) && entry.source === 'agent'), prefix)
     if (selected.send) {
       setClosedAt(selected.text)
       sendCommand(selected.text)
@@ -113,6 +116,7 @@ export function useChatCommandMenu({ text, caret = text.length, mentions = [], e
     } else if (event.key === 'Escape') {
       setClosedAt(text)
     } else if ((event.key === 'Enter' && !event.shiftKey) || (event.key === 'Tab' && !event.shiftKey)) {
+      if (event.key === 'Enter' && bareDollar) return false
       if (entry) pick(entry, event.key === 'Tab')
     } else {
       return false
@@ -152,6 +156,7 @@ export function useChatCommandMenu({ text, caret = text.length, mentions = [], e
             <CommandOption
               key={`${id}:${entry.name}`}
               entry={entry}
+              prefix={prefix}
               id={optionId(index)}
               active={index === active}
               onHover={() => setHighlight(index)}
@@ -171,7 +176,7 @@ export function useChatCommandMenu({ text, caret = text.length, mentions = [], e
         {group('command', t('ChatCommandMenu.commands', { agentLabel: agentLabel }), (entry) => entry.source === 'agent' && entry.kind !== 'skill')}
         {group('skill', t('ChatCommandMenu.skills'), (entry) => entry.source === 'agent' && entry.kind === 'skill')}
       </ul>
-      <div className="chat-command-keys" aria-hidden="true">{tr('ChatCommandMenu.navigateSelectCompleteClose', { value1: <kbd>↑↓</kbd>, value2: <kbd>Enter</kbd>, value3: <kbd>Tab</kbd>, value4: <kbd>Esc</kbd> })}</div>
+      <div className="chat-command-keys" aria-hidden="true">{bareDollar ? tr('ChatCommandMenu.completeOrClose', { tab: <kbd>Tab</kbd>, esc: <kbd>Esc</kbd> }) : tr('ChatCommandMenu.navigateSelectCompleteClose', { value1: <kbd>↑↓</kbd>, value2: <kbd>Enter</kbd>, value3: <kbd>Tab</kbd>, value4: <kbd>Esc</kbd> })}</div>
     </div>
   ) : null
 

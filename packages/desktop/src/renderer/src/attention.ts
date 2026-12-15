@@ -224,6 +224,13 @@ export function noticesBetween(prev: Snapshot, next: Snapshot, tellWaiting = tru
       }
     }
   }
+  if (prev.squadRuns !== next.squadRuns) {
+    for (const run of runs) {
+      if (run.state === 'paused' && run.delivery?.wakeRetry?.retryAt === null && prev.squadRuns?.[run.id]?.state === 'running') {
+        notices.push({ title: run.squad.name, body: t('SquadWorkPanel.wakeTimeout'), target: { kind: 'task', id: run.taskId } })
+      }
+    }
+  }
   if (prev.tasks !== next.tasks) {
     for (const task of Object.values(next.tasks)) {
       if (!task.squadId || task.status !== 'review' || prev.tasks[task.id]?.status !== 'running') continue

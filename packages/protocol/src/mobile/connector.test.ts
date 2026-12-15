@@ -26,6 +26,9 @@ interface FakeServerControls {
 interface FakeServerHooks {
   onWelcome: (link: MobileLink, controls: FakeServerControls) => void
   onFrame?: (frame: string, link: MobileLink) => void
+  // Track which addresses were attempted, and fail some before they open.
+  urls?: string[]
+  failUrls?: readonly string[]
 }
 
 // An in-memory WebSocket paired with a Noise responder so tests can deliver frames in the exact
@@ -61,6 +64,16 @@ function makeWebSocketImpl(computerKey: NoiseKeyPair, hooks: FakeServerHooks): t
     constructor(url: string | URL) {
       super()
       this.url = String(url)
+      hooks.urls?.push(this.url)
+      if (hooks.failUrls?.includes(this.url)) {
+        queueMicrotask(() => {
+          if (this.readyState !== FakeSocket.CONNECTING) return
+          this.readyState = FakeSocket.CLOSED
+          this.onerror?.call(this, new Event('error'))
+          this.onclose?.call(this, new CloseEvent('close'))
+        })
+        return
+      }
       queueMicrotask(() => {
         if (this.readyState !== FakeSocket.CONNECTING) return
         this.readyState = FakeSocket.OPEN
@@ -358,5 +371,105 @@ describe('connectMobile buffered frames after welcome', () => {
       signal: controller.signal,
       WebSocketImpl
     })).rejects.toThrow('connection cancelled')
+  })
+})
+
+describe('connectMobile late addresses', () => {
+  const hello = { name: 'Pixel', platform: 'android' as const, app: 'test' }
+
+  it('opens a late address after the direct one failed', async () => {
+    const computer = generateKeyPair()
+    const WebSocketImpl = makeWebSocketImpl(computer, {
+      failUrls: ['ws://direct'],
+      onWelcome: (link) => link.send(WELCOME)
+    })
+    const connection = await connectMobile({
+      urls: ['ws://direct'],
+      lateUrls: Promise.resolve(['ws://late']),
+      mode: 'connect',
+      staticKey: generateKeyPair(),
+      computerKey: computer.publicKey,
+      hello,
+      WebSocketImpl
+    })
+    try {
+      expect(connection.url).toBe('ws://late')
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('opens a late address when there is no direct address', async () => {
+    const computer = generateKeyPair()
+    const WebSocketImpl = makeWebSocketImpl(computer, { onWelcome: (link) => link.send(WELCOME) })
+    const connection = await connectMobile({
+      urls: [],
+      lateUrls: Promise.resolve(['ws://late']),
+      mode: 'connect',
+      staticKey: generateKeyPair(),
+      computerKey: computer.publicKey,
+      hello,
+      WebSocketImpl
+    })
+    try {
+      expect(connection.url).toBe('ws://late')
+    } finally {
+      connection.close()
+    }
+  })
+
+  it('fails when the direct and late addresses all fail', async () => {
+    const computer = generateKeyPair()
+    const WebSocketImpl = makeWebSocketImpl(computer, {
+      failUrls: ['ws://direct', 'ws://late'],
+      onWelcome: (link) => link.send(WELCOME)
+    })
+    await expect(connectMobile({
+      urls: ['ws://direct'],
+      lateUrls: Promise.resolve(['ws://late']),
+      mode: 'connect',
+      staticKey: generateKeyPair(),
+      computerKey: computer.publicKey,
+      hello,
+      WebSocketImpl
+    })).rejects.toThrow('cannot reach ws://direct')
+  })
+
+  it('rejects when the late addresses fail too', async () => {
+    const computer = generateKeyPair()
+    const WebSocketImpl = makeWebSocketImpl(computer, {
+      failUrls: ['ws://direct'],
+      onWelcome: (link) => link.send(WELCOME)
+    })
+    await expect(connectMobile({
+      urls: ['ws://direct'],
+      lateUrls: Promise.reject(new Error('tunnel failed')),
+      mode: 'connect',
+      staticKey: generateKeyPair(),
+      computerKey: computer.publicKey,
+      hello,
+      WebSocketImpl
+    })).rejects.toThrow('cannot reach ws://direct')
+  })
+
+  it('cleans up when aborted while waiting for a late address', async () => {
+    const computer = generateKeyPair()
+    const controller = new AbortController()
+    const WebSocketImpl = makeWebSocketImpl(computer, {
+      failUrls: ['ws://direct'],
+      onWelcome: (link) => link.send(WELCOME)
+    })
+    const pending = connectMobile({
+      urls: ['ws://direct'],
+      lateUrls: new Promise<string[]>(() => {}),
+      mode: 'connect',
+      staticKey: generateKeyPair(),
+      computerKey: computer.publicKey,
+      hello,
+      signal: controller.signal,
+      WebSocketImpl
+    })
+    controller.abort()
+    await expect(pending).rejects.toThrow('connection cancelled')
   })
 })

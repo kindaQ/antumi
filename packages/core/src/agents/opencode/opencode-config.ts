@@ -1,8 +1,25 @@
+import os from 'node:os'
 import path from 'node:path'
 import { RESERVED_MCP_SERVER_NAME } from '@antumi/protocol'
 import { PROVIDER_KEY_ENV, providerChatModels, type ProviderLaunch } from '../../provider-launch'
 import { anthropicBaseUrl } from '../../provider-request'
 import type { AgentLaunch } from '../agent-adapter'
+
+const OPENCODE_CONFIG_FILES = ['opencode.jsonc', 'opencode.json'] as const
+
+// User-level config files OpenCode 2 reads for its native models; stat-only so cached catalogs
+// notice edits without reading or parsing OpenCode's formats.
+export function opencodeCatalogConfigFiles(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): readonly string[] {
+  const configHome = env.XDG_CONFIG_HOME?.trim() || path.join(home, '.config')
+  const globalDir = path.join(configHome, 'opencode')
+  const customDir = env.OPENCODE_CONFIG_DIR?.trim()
+  const customFile = env.OPENCODE_CONFIG?.trim()
+  return [...new Set([
+    ...OPENCODE_CONFIG_FILES.map((name) => path.join(globalDir, name)),
+    ...(customDir ? OPENCODE_CONFIG_FILES.map((name) => path.join(customDir, name)) : []),
+    ...(customFile ? [customFile] : [])
+  ])]
+}
 
 // The primary agents Antumi adds for its own modes. An agent starts from allowing everything
 // (OpenCode's Build does no more), and its own rules, last, decide.

@@ -109,6 +109,7 @@ function ProfilesView() {
   const channels = useChannels()
   const homes = useAgentHomeSupported()
   const canDelete = useCore((state) => state.rpc?.features.includes('agent-profile-deletion') ?? false)
+  const canDeleteActive = useCore((state) => state.rpc?.features.includes('agent-profile-active-deletion') ?? false)
   const [tab, setTab] = useState<'active' | 'archived'>('active')
   const tabsId = useId()
   const { view, templatesOpen, importOpen, profile, seed, template, editorKey, copyFrom, imported, section, groupFilter, newGroupId } = useProfileEditor()
@@ -247,12 +248,10 @@ function ProfilesView() {
     {cardMenu && <ContextMenu at={cardMenu.at} align="end" trigger={cardMenu.trigger} label={t('AgentProfiles.moreActions')} onClose={() => setCardMenu(null)}>
       {groupsSupported && <MenuItem label={t('AgentGroups.moveTo')} icon={<FolderIcon />} onSelect={() => { const { trigger, item } = cardMenu; setCardMenu(null); setMoving({ at: menuBelow(trigger), trigger, ids: [item.id], current: groupOf(item, groups), batch: false }) }} />}
       <MenuItem label={t('AgentMarkdown.exportButton')} icon={<DownloadIcon />} onSelect={() => { setCardMenu(null); downloadAgentProfileMarkdown(cardMenu.item) }} />
-      {cardMenu.item.archivedAt === null ? <>
+      {(cardMenu.item.archivedAt === null || canDelete) && <>
         <div className="menu-separator" role="separator" />
-        <MenuItem label={t('AgentProfiles.archive')} icon={<ArchiveIcon />} disabled={busy} onSelect={() => { setCardMenu(null); void archive(cardMenu.item) }} />
-      </> : canDelete && <>
-        <div className="menu-separator" role="separator" />
-        <MenuItem label={t('AgentProfiles.delete')} icon={<TrashIcon />} danger disabled={busy} onSelect={() => { setCardMenu(null); void deleteProfile(cardMenu.item) }} />
+        {cardMenu.item.archivedAt === null && <MenuItem label={t('AgentProfiles.archive')} icon={<ArchiveIcon />} disabled={busy} onSelect={() => { setCardMenu(null); void archive(cardMenu.item) }} />}
+        {canDelete && (cardMenu.item.archivedAt !== null || canDeleteActive) && <MenuItem label={t('AgentProfiles.delete')} icon={<TrashIcon />} danger disabled={busy} onSelect={() => { setCardMenu(null); void deleteProfile(cardMenu.item) }} />}
       </>}
     </ContextMenu>}
     {moving && <MoveToGroupMenu at={moving.at} trigger={moving.trigger} ids={moving.ids} current={moving.current} onClose={() => setMoving(null)} onMoved={moving.batch ? stopSelecting : undefined} />}

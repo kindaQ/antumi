@@ -5,7 +5,7 @@ import type { StateCreator } from 'zustand'
 import { Conversation, Task, createRpcClient, type Routine, type RpcConnection, type ScheduledRun } from '@antumi/protocol'
 import { useCore } from '../core-store'
 import { useQuotes } from '../chat-quotes'
-import { receiveTodos } from '../conversation-todos'
+import { receiveTodos, useAllTodos } from '../conversation-todos'
 import { OverviewEntry } from './OverviewEntry'
 import { OverviewView } from './OverviewView'
 import { SchedulePicker } from './SchedulePicker'
@@ -373,5 +373,393 @@ describe('overview page', () => {
     click(label)
     expect(sent).toHaveLength(2)
     expect(sent[1]?.method).toBe(kind === 'schedule' ? 'schedules.runNow' : 'routines.runNow')
+  })
+
+  it('groups cross-session to-dos by project, shows source conversations, and handles similar items separately', () => {
+    const { sent, rpc } = connect()
+    const c1 = id(21)
+    const c2 = id(22)
+    const c3 = id(23)
+    useCore.setState({
+      rpc: { ...rpc, features: ['todo-overview'] },
+      conversations: {
+        [c1]: chat({ id: c1, title: '方案设计', projectPaths: ['/w/antumi'] }),
+        [c2]: chat({ id: c2, title: '开发联调', projectPaths: ['/worktrees/wt-1'], projectGroupPath: '/w/antumi' }),
+        [c3]: chat({ id: c3, title: '无项目会话', projectPaths: [] })
+      }
+    })
+    receiveTodos(c1, [{ id: 'g1', title: '方案', note: null, createdAt: now - 2000, updatedAt: now - 2000, items: [
+      { id: 'u1', text: '确认文档', owner: 'user', done: false, createdAt: now - 2000, doneAt: null },
+      { id: 'a1', text: '补测试', owner: 'agent', done: false, createdAt: now - 2000, doneAt: null }
+    ] }])
+    receiveTodos(c2, [{ id: 'g2', title: '开发', note: null, createdAt: now - 1000, updatedAt: now - 1000, items: [
+      { id: 'a2', text: '补测试', owner: 'agent', done: false, createdAt: now - 1000, doneAt: null }
+    ] }])
+    receiveTodos(c3, [{ id: 'g3', title: '杂项', note: null, createdAt: now - 500, updatedAt: now - 500, items: [
+      { id: 'u3', text: '记笔记', owner: 'user', done: false, createdAt: now - 500, doneAt: null }
+    ] }])
+
+    // Preserves by-conversation view by default.
+    render()
+    expect(node('button', (props) => props.children === '按会话')['aria-checked']).toBe(true)
+
+    click('按项目')
+    const byProject = render()
+    expect(byProject).toContain('antumi')
+    expect(byProject).toContain('2 个会话')
+    expect(byProject).toContain('3 项')
+    expect(byProject).toContain('无项目')
+    expect(byProject).toContain('方案设计')
+    expect(byProject).toContain('开发联调')
+
+    // Checking one of two similarly worded items only targets its own source conversation.
+    const secondSimilar = node('input', (props) => props['aria-label'] === '完成：补测试（开发联调）')
+    if (typeof secondSimilar.onChange !== 'function') throw new Error('missing project item check handler')
+    secondSimilar.onChange()
+    expect(sent.at(-1)).toMatchObject({ method: 'todos.check', params: { id: c2, groupId: 'g2', itemId: 'a2', done: true } })
+
+    // Clicking the source conversation opens that conversation's context with its to-dos tab.
+    click('查看来源会话：方案设计')
+    expect(useCore.getState()).toMatchObject({ selectedConversationId: c1, conversationInspectorOpen: true, conversationInspectorTab: 'todos' })
+
+    // Switching back keeps the by-conversation view intact.
+    click('按会话')
+    render()
+    expect(node('button', (props) => props.children === '按会话')['aria-checked']).toBe(true)
+
+    receiveTodos(c1, [])
+    receiveTodos(c2, [])
+    receiveTodos(c3, [])
+  })
+
+  it('filters by owner, previews selected count across sessions, and updates overview and source state on batch complete', async () => {
+    const { sent, rpc } = connect()
+    const c1 = id(31)
+    const c2 = id(32)
+    useCore.setState({
+      rpc: { ...rpc, features: ['todo-overview'] },
+      conversations: {
+        [c1]: chat({ id: c1, title: '会话一', projectPaths: ['/w/antumi'] }),
+        [c2]: chat({ id: c2, title: '会话二', projectPaths: ['/w/antumi'] })
+      }
+    })
+    const g1 = { id: 'g1', title: '上线前', note: null, createdAt: now - 2000, updatedAt: now - 2000, items: [
+      { id: 'u1', text: '通知运营', owner: 'user' as const, done: false, createdAt: now - 2000, doneAt: null },
+      { id: 'a1', text: '补单测', owner: 'agent' as const, done: false, createdAt: now - 2000, doneAt: null }
+    ] }
+    const g2 = { id: 'g2', title: '验收', note: null, createdAt: now - 1000, updatedAt: now - 1000, items: [
+      { id: 'u2', text: '核对指标', owner: 'user' as const, done: false, createdAt: now - 1000, doneAt: null },
+      { id: 'a2', text: '写文档', owner: 'agent' as const, done: false, createdAt: now - 1000, doneAt: null }
+    ] }
+    receiveTodos(c1, [g1])
+    receiveTodos(c2, [g2])
+
+    const initial = render()
+    expect(initial).toContain('aria-label="待办 4"')
+    expect(initial).toContain('2 件归你 · 2 件 Agent 可接着做')
+
+    // Filter to user items before batch selecting.
+    click('归我')
+    const mineView = render()
+    expect(mineView).toContain('通知运营')
+    expect(mineView).toContain('核对指标')
+    expect(mineView).not.toContain('补单测')
+    expect(mineView).not.toContain('写文档')
+
+    click('批量完成')
+    const emptyBatch = render()
+    expect(emptyBatch).toContain('已选 0 项')
+    expect(node('button', (props) => props.children === '标记完成 (0)').disabled).toBe(true)
+
+    const pick1 = node('input', (props) => props['aria-label'] === '选择：通知运营')
+    const pick2 = node('input', (props) => props['aria-label'] === '选择：核对指标')
+    if (typeof pick1.onChange !== 'function' || typeof pick2.onChange !== 'function') throw new Error('missing selection handlers')
+    pick1.onChange()
+    pick2.onChange()
+    expect(sent).toHaveLength(0)
+
+    const picked = render()
+    expect(picked).toContain('已选 2 项（来自 2 个会话）')
+    expect(node('button', (props) => props.children === '标记完成 (2)').disabled).toBe(false)
+
+    // Switching owner filter prunes hidden items from selection; select-all selects matching filtered items.
+    click('Agent 可接着做')
+    expect(render()).toContain('已选 0 项')
+    click('归我')
+    render()
+    click('全选当前')
+    expect(render()).toContain('已选 2 项（来自 2 个会话）')
+
+    click('标记完成 (2)')
+    expect(sent).toHaveLength(2)
+    expect(sent).toEqual(expect.arrayContaining([
+      expect.objectContaining({ method: 'todos.check', params: { id: c1, groupId: 'g1', itemId: 'u1', done: true } }),
+      expect.objectContaining({ method: 'todos.check', params: { id: c2, groupId: 'g2', itemId: 'u2', done: true } })
+    ]))
+
+    const byConversation = (conversationId: string) => sent.find((frame) => typeof frame.params === 'object' && frame.params !== null && 'id' in frame.params && frame.params.id === conversationId)
+    const req1 = byConversation(c1)
+    const req2 = byConversation(c2)
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: req1?.id, result: [{ ...g1, items: [{ ...g1.items[0], done: true, doneAt: now }, g1.items[1]] }] }))
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: req2?.id, result: [{ ...g2, items: [{ ...g2.items[0], done: true, doneAt: now }, g2.items[1]] }] }))
+
+    await vi.waitFor(() => {
+      const after = render()
+      expect(after).toContain('aria-label="待办 2"')
+      expect(after).toContain('2 件 Agent 可接着做')
+      expect(after).not.toContain('件归你')
+      expect(after).not.toContain('已选 2 项')
+    })
+
+    // Source conversations' to-do store reflects completion immediately too.
+    const store = useAllTodos()
+    expect(store[c1]?.[0]?.items.find((item) => item.id === 'u1')?.done).toBe(true)
+    expect(store[c2]?.[0]?.items.find((item) => item.id === 'u2')?.done).toBe(true)
+
+    receiveTodos(c1, [])
+    receiveTodos(c2, [])
+  })
+
+  it('supports project-level batch selection and keeps failed items selected for retry', async () => {
+    const { sent, rpc } = connect()
+    const c1 = id(41)
+    const c2 = id(42)
+    useCore.setState({
+      rpc: { ...rpc, features: ['todo-overview'] },
+      conversations: {
+        [c1]: chat({ id: c1, title: '会话甲', projectPaths: ['/w/antumi'] }),
+        [c2]: chat({ id: c2, title: '会话乙', projectPaths: ['/w/antumi'] })
+      }
+    })
+    const g1 = { id: 'g1', title: '清单', note: null, createdAt: now - 2000, updatedAt: now - 2000, items: [
+      { id: 'x1', text: '事项一', owner: 'user' as const, done: false, createdAt: now - 2000, doneAt: null }
+    ] }
+    const g2 = { id: 'g2', title: '清单', note: null, createdAt: now - 1000, updatedAt: now - 1000, items: [
+      { id: 'x2', text: '事项二', owner: 'user' as const, done: false, createdAt: now - 1000, doneAt: null }
+    ] }
+    receiveTodos(c1, [g1])
+    receiveTodos(c2, [g2])
+
+    render()
+    click('按项目')
+    render()
+    click('批量完成')
+    render()
+
+    const groupCheck = node('input', (props) => props['aria-label'] === '全选「antumi」的待办')
+    if (typeof groupCheck.onChange !== 'function') throw new Error('missing project group select-all handler')
+    groupCheck.onChange()
+    expect(render()).toContain('已选 2 项（来自 2 个会话）')
+
+    click('标记完成 (2)')
+    expect(sent).toHaveLength(2)
+    const byConversation = (conversationId: string) => sent.find((frame) => typeof frame.params === 'object' && frame.params !== null && 'id' in frame.params && frame.params.id === conversationId)
+    const req1 = byConversation(c1)
+    const req2 = byConversation(c2)
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: req1?.id, result: [{ ...g1, items: [{ ...g1.items[0], done: true, doneAt: now }] }] }))
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: req2?.id, error: { code: -32000, message: 'busy' } }))
+
+    await vi.waitFor(() => {
+      const after = render()
+      expect(after).toContain('已完成 1 项，仍有 1 项未完成，可重试')
+      expect(after).toContain('aria-label="待办 1"')
+      expect(after).toContain('已选 1 项')
+      expect(after).toContain('标记完成 (1)')
+    })
+
+    receiveTodos(c1, [])
+    receiveTodos(c2, [])
+  })
+
+  it('uses todos.checkMany on capable core, disables owner and archive filters during delayed failure, and keeps retry enabled', async () => {
+    const { sent, rpc } = connect()
+    const c1 = id(51)
+    const c2 = id(52)
+    const c3 = id(53)
+    useCore.setState({
+      rpc: { ...rpc, features: ['todo-overview', 'todo-batch-check'] },
+      conversations: {
+        [c1]: chat({ id: c1, title: '主会话', projectPaths: ['/w/antumi'] }),
+        [c2]: chat({ id: c2, title: '归档会话', projectPaths: ['/w/antumi'], archivedAt: now - 1000 }),
+        [c3]: chat({ id: c3, title: '第三会话', projectPaths: ['/w/antumi'] })
+      }
+    })
+    const g1 = { id: 'g1', title: '清单', note: null, createdAt: now - 3000, updatedAt: now - 3000, items: [
+      { id: 'u1', text: '归我待办', owner: 'user' as const, done: false, createdAt: now - 3000, doneAt: null },
+      { id: 'a1', text: 'Agent 待办', owner: 'agent' as const, done: false, createdAt: now - 3000, doneAt: null }
+    ] }
+    const g2 = { id: 'g2', title: '旧清单', note: null, createdAt: now - 2000, updatedAt: now - 2000, items: [
+      { id: 'u2', text: '归档待办', owner: 'user' as const, done: false, createdAt: now - 2000, doneAt: null }
+    ] }
+    const g3 = { id: 'g3', title: '附加', note: null, createdAt: now - 1000, updatedAt: now - 1000, items: [
+      { id: 'u3', text: '第三待办', owner: 'user' as const, done: false, createdAt: now - 1000, doneAt: null }
+    ] }
+    receiveTodos(c1, [g1])
+    receiveTodos(c2, [g2])
+    receiveTodos(c3, [g3])
+
+    render()
+    click('也看已归档会话的 1 项')
+    render()
+    click('归我')
+    render()
+    click('批量完成')
+    render()
+    click('全选当前')
+    expect(render()).toContain('已选 3 项（来自 3 个会话）')
+
+    // Submit starts one batched RPC; while in flight, both owner filter and archive toggle are disabled.
+    click('标记完成 (3)')
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toMatchObject({
+      method: 'todos.checkMany',
+      params: {
+        done: true,
+        items: [
+          { conversationId: c3, groupId: 'g3', itemId: 'u3' },
+          { conversationId: c2, groupId: 'g2', itemId: 'u2' },
+          { conversationId: c1, groupId: 'g1', itemId: 'u1' }
+        ]
+      }
+    })
+    render()
+    expect(node('button', (props) => props.children === 'Agent 可接着做').disabled).toBe(true)
+    expect(node('button', (props) => props.children === '归我').disabled).toBe(true)
+    const archiveButtonInFlight = node('button', (props) => Array.isArray(props.children) && props.children.join('') === '不看已归档会话的 1 项')
+    expect(archiveButtonInFlight.disabled).toBe(true)
+    // Attempting to click disabled filters during the in-flight RPC does not change them.
+    click('Agent 可接着做')
+    click('不看已归档会话的 1 项')
+    render()
+    expect(node('button', (props) => props.children === '归我')['aria-checked']).toBe(true)
+    expect(node('button', (props) => Array.isArray(props.children) && props.children.join('') === '不看已归档会话的 1 项')['aria-expanded']).toBe(true)
+
+    // Delayed RPC fails; filters re-enable and retry button stays enabled with all 3 failed items still visible.
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[0]?.id, error: { code: -32000, message: 'temporary failure' } }))
+    await vi.waitFor(() => {
+      const failedMarkup = render()
+      expect(failedMarkup).toContain('已完成 0 项，仍有 3 项未完成，可重试')
+      expect(node('button', (props) => props.children === 'Agent 可接着做').disabled).toBe(false)
+      expect(node('button', (props) => Array.isArray(props.children) && props.children.join('') === '不看已归档会话的 1 项').disabled).toBe(false)
+      expect(node('button', (props) => props.children === '标记完成 (3)').disabled).toBe(false)
+    })
+
+    // Retrying succeeds with a single batch RPC call.
+    click('标记完成 (3)')
+    expect(sent).toHaveLength(2)
+    expect(sent[1]?.method).toBe('todos.checkMany')
+    // Core broadcasts each changed list (todos.changed) before it answers with what failed.
+    receiveTodos(c1, [{ ...g1, items: [{ ...g1.items[0]!, done: true, doneAt: now }, g1.items[1]!] }])
+    receiveTodos(c2, [{ ...g2, items: [{ ...g2.items[0]!, done: true, doneAt: now }] }])
+    receiveTodos(c3, [{ ...g3, items: [{ ...g3.items[0]!, done: true, doneAt: now }] }])
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[1]?.id, result: { failed: [] } }))
+    await vi.waitFor(() => {
+      const doneMarkup = render()
+      expect(doneMarkup).not.toContain('可重试')
+      expect(doneMarkup).not.toContain('标记完成')
+    })
+
+    receiveTodos(c1, [])
+    receiveTodos(c2, [])
+    receiveTodos(c3, [])
+  })
+
+  it('prunes deleted or already-completed failed items and notifies when items are unavailable', async () => {
+    const { sent, rpc } = connect()
+    const c1 = id(61)
+    const c2 = id(62)
+    useCore.setState({
+      rpc: { ...rpc, features: ['todo-overview', 'todo-batch-check'] },
+      conversations: {
+        [c1]: chat({ id: c1, title: '会话一', projectPaths: ['/w/antumi'] }),
+        [c2]: chat({ id: c2, title: '会话二', projectPaths: ['/w/antumi'] })
+      }
+    })
+    const g1 = { id: 'g1', title: '清单', note: null, createdAt: now - 2000, updatedAt: now - 2000, items: [
+      { id: 'i1', text: '被删掉的项', owner: 'user' as const, done: false, createdAt: now - 2000, doneAt: null },
+      { id: 'i2', text: '别处完成的项', owner: 'user' as const, done: false, createdAt: now - 2000, doneAt: null }
+    ] }
+    const g2 = { id: 'g2', title: '清单', note: null, createdAt: now - 1000, updatedAt: now - 1000, items: [
+      { id: 'i3', text: '仍需重试的项', owner: 'user' as const, done: false, createdAt: now - 1000, doneAt: null }
+    ] }
+    receiveTodos(c1, [g1])
+    receiveTodos(c2, [g2])
+
+    render()
+    click('批量完成')
+    render()
+    click('全选当前')
+    render()
+    click('标记完成 (3)')
+    expect(sent).toHaveLength(1)
+
+    // While the RPC is in flight, i1 is deleted and i2 is completed elsewhere.
+    const completedItem = g1.items[1]!
+    receiveTodos(c1, [{ ...g1, items: [{ ...completedItem, done: true, doneAt: now }] }])
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[0]?.id, error: { code: -32000, message: 'busy' } }))
+
+    await vi.waitFor(() => {
+      const after = render()
+      expect(after).toContain('已完成 1 项，仍有 1 项未完成可重试，另有 1 项已不可用')
+      expect(after).toContain('已选 1 项')
+      expect(node('button', (props) => props.children === '标记完成 (1)').disabled).toBe(false)
+    })
+
+    // Retrying now sends only the single surviving undone item; if core reports todo-not-found, exit batch mode and show unavailable notice even when no open to-dos remain.
+    click('标记完成 (1)')
+    expect(sent).toHaveLength(2)
+    expect(sent[1]).toMatchObject({
+      method: 'todos.checkMany',
+      params: { done: true, items: [{ conversationId: c2, groupId: 'g2', itemId: 'i3' }] }
+    })
+    receiveTodos(c2, [])
+    rpc.receive(JSON.stringify({
+      jsonrpc: '2.0',
+      id: sent[1]?.id,
+      result: {
+        failed: [{ conversationId: c2, groupId: 'g2', itemId: 'i3', reason: 'todo-not-found' }]
+      }
+    }))
+
+    await vi.waitFor(() => {
+      const finalMarkup = render()
+      expect(finalMarkup).toContain('1 项待办已不可用')
+      expect(finalMarkup).not.toContain('标记完成')
+    })
+
+    receiveTodos(c1, [])
+    receiveTodos(c2, [])
+  })
+
+  it('reports unavailable items on older cores without todo-batch-check when todos.check returns todo-not-found', async () => {
+    const { sent, rpc } = connect()
+    const c1 = id(71)
+    useCore.setState({
+      rpc: { ...rpc, features: ['todo-overview'] },
+      conversations: { [c1]: chat({ id: c1, title: '旧核会话', projectPaths: ['/w/antumi'] }) }
+    })
+    const g1 = { id: 'g1', title: '清单', note: null, createdAt: now - 1000, updatedAt: now - 1000, items: [
+      { id: 'x1', text: '已被删待办', owner: 'user' as const, done: false, createdAt: now - 1000, doneAt: null }
+    ] }
+    receiveTodos(c1, [g1])
+
+    render()
+    click('批量完成')
+    render()
+    click('全选当前')
+    render()
+    click('标记完成 (1)')
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toMatchObject({ method: 'todos.check', params: { id: c1, groupId: 'g1', itemId: 'x1', done: true } })
+
+    rpc.receive(JSON.stringify({ jsonrpc: '2.0', id: sent[0]?.id, error: { code: -32000, message: 'no to-do item x1', data: { reason: 'todo-not-found' } } }))
+    await vi.waitFor(() => {
+      const after = render()
+      expect(after).toContain('1 项待办已不可用')
+      expect(after).not.toContain('可重试')
+      expect(after).not.toContain('标记完成')
+    })
+
+    receiveTodos(c1, [])
   })
 })

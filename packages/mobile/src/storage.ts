@@ -1,8 +1,11 @@
 import * as SecureStore from 'expo-secure-store'
 import { File, Paths } from 'expo-file-system'
-import { base64Url, ConversationSort, MobileAccess, type ChatItem, type Conversation } from '@antumi/protocol'
+import { base64Url, MobileAccess, type ChatItem, type Conversation } from '@antumi/protocol'
 import { generateKeyPair, keyPairFromPrivate, type NoiseKeyPair } from '@antumi/protocol/mobile'
 import { z } from 'zod'
+import { APPEARANCES, PALETTE_NAMES } from './appearance-choice'
+import { SshConfig } from './ssh-config'
+import { parseStoredDrafts, serializeStoredDrafts, type StoredDraft, type StoredDrafts } from './chat-drafts'
 
 // What the phone keeps. Its key and the computers it paired with go in the Keystore / Keychain,
 // this device only, never into a backup: a new phone pairs again. Conversations seen lately are
@@ -14,6 +17,8 @@ export const Computer = z.object({
   // The computer's public key, base64url: who it is.
   key: z.string(),
   name: z.string(),
+  // What the phone calls it, when the computer's own name is not what the user wants to see.
+  customName: z.string().optional(),
   port: z.number().int(),
   hosts: z.array(z.string()),
   // Full ws:// URLs through the computer's bridge; none saved before there were bridges.
@@ -26,24 +31,27 @@ export const Computer = z.object({
   offlineAlerts: z.boolean().optional(),
   offlineRecovery: z.boolean().optional(),
   offlinePushRevision: z.number().int().nonnegative().optional(),
+  projectFilters: z.object({
+    conversations: z.string().nullable().optional(),
+    tasks: z.string().nullable().optional()
+  }).optional().catch(undefined),
+  // A transport choice, not part of the pairing; a broken value drops only itself.
+  ssh: SshConfig.optional().catch(undefined),
   paused: z.enum(['disconnected', 'revoked']).optional()
 })
 export type Computer = z.infer<typeof Computer>
+export type ProjectFilterTab = keyof NonNullable<Computer['projectFilters']>
 
-// An unknown value (one saved by a newer version) falls back alone rather than resetting every setting, the app lock with them.
-export const ConversationListSettings = z.object({
-  view: z.enum(['status', 'project']).catch('status'),
-  sort: ConversationSort.catch('recent'),
-  folded: z.array(z.string()).catch([])
-})
-export type ConversationListSettings = z.infer<typeof ConversationListSettings>
-export const DEFAULT_CONVERSATION_LIST: ConversationListSettings = ConversationListSettings.parse({})
+export const computerLabel = (computer: Pick<Computer, 'name' | 'customName'>): string =>
+  computer.customName?.trim() || computer.name
 
 const Settings = z.object({
-  conversationLists: z.record(z.string(), ConversationListSettings.catch(DEFAULT_CONVERSATION_LIST)).optional().catch(undefined),
   lock: z.boolean().catch(false),
   backgroundConnection: z.boolean().catch(false),
   conversationAlerts: z.boolean().catch(false),
+  // Missing means the default; one this version does not know (from a newer one) reads as missing.
+  palette: z.enum(PALETTE_NAMES).optional().catch(undefined),
+  appearance: z.enum(APPEARANCES).optional().catch(undefined),
   defaultProviders: z.record(z.string(), z.record(z.string(), z.string().nullable())).optional()
 })
 export type Settings = z.infer<typeof Settings>
@@ -146,4 +154,36 @@ export async function writeCache(computerKey: string, conversations: readonly Co
 export function dropCache(computerKey: string): void {
   const file = cacheFile(computerKey)
   if (file.exists) file.delete()
+}
+
+// Unsent chat drafts, kept per paired computer so one computer's uploaded attachments never cross
+// to another. Corrupt or expired files fall back quietly to empty.
+function draftsFile(computerKey: string): File {
+  return new File(Paths.document, `drafts-${computerKey.slice(0, 43)}.json`)
+}
+
+export async function readDrafts(computerKey: string, now = Date.now()): Promise<StoredDrafts> {
+  try {
+    const file = draftsFile(computerKey)
+    if (!file.exists) return {}
+    return parseStoredDrafts(await file.text(), now)
+  } catch {
+    return {}
+  }
+}
+
+export async function writeDrafts(computerKey: string, drafts: Readonly<Record<string, StoredDraft>>, now = Date.now()): Promise<void> {
+  const body = serializeStoredDrafts(drafts, now)
+  if (!body) {
+    dropDrafts(computerKey)
+    return
+  }
+  await draftsFile(computerKey).write(body)
+}
+
+export function dropDrafts(computerKey: string): void {
+  try {
+    const file = draftsFile(computerKey)
+    if (file.exists) file.delete()
+  } catch {}
 }

@@ -13,7 +13,8 @@ export type StageRef = { sessionsRoot: string; conversationId: string; stageId: 
 
 const execute = promisify(execFile)
 export type CommandRunner = (file: string, args: readonly string[]) => Promise<string>
-const runCommand: CommandRunner = async (file, args) => (await execute(file, [...args], { windowsHide: true, timeout: 10_000 })).stdout
+// ps prints every process's environment: past execFile's 1 MiB default on a busy Mac.
+const runCommand: CommandRunner = async (file, args) => (await execute(file, [...args], { windowsHide: true, timeout: 10_000, maxBuffer: 64 * 1024 * 1024 })).stdout
 
 export function launchRoot(sessionsRoot: string, conversationId: string): string {
   return path.join(sessionsRoot, conversationId, 'launch')

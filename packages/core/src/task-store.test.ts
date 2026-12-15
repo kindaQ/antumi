@@ -298,6 +298,51 @@ describe('TaskStore migrations', () => {
     tasks.close()
   })
 
+  it('reports missing tables and columns even when the database version is current', () => {
+    const raw = new DatabaseSync(file)
+    applyLegacyMigrations(raw, MIGRATIONS)
+    const id = openLegacyConversation(raw)
+    raw.exec('ALTER TABLE conversations DROP COLUMN project_group_path; DROP TABLE agent_groups')
+    raw.close()
+
+    expect(() => new TaskStore(file)).toThrow(/user_version=\d+.*missing .*column conversations\.project_group_path.*table agent_groups/)
+    const checked = new DatabaseSync(file)
+    expect(checked.prepare('SELECT title FROM conversations WHERE id = ?').get(id)?.title).toBe('Conversation')
+    checked.close()
+  })
+
+  it('rolls back pending migrations if the resulting schema is incomplete', () => {
+    const raw = new DatabaseSync(file)
+    const before = MIGRATIONS.findIndex((sql) => sql.includes('ADD COLUMN limit_retired'))
+    applyLegacyMigrations(raw, MIGRATIONS.slice(0, before))
+    const id = openLegacyConversation(raw)
+    raw.exec('ALTER TABLE conversations DROP COLUMN project_group_path')
+    raw.close()
+
+    expect(() => new TaskStore(file)).toThrow(/missing column conversations\.project_group_path/)
+    const checked = new DatabaseSync(file)
+    expect(checked.prepare('PRAGMA user_version').get()?.user_version).toBe(before)
+    expect(checked.prepare('SELECT title FROM conversations WHERE id = ?').get(id)?.title).toBe('Conversation')
+    expect(checked.prepare("SELECT name FROM pragma_table_info('scheduled_runs') WHERE name = 'limit_retired'").get()).toBeUndefined()
+    checked.close()
+  })
+
+  it('rolls back schema changes if a required data backfill does not take effect', () => {
+    const raw = new DatabaseSync(file)
+    const before = MIGRATIONS.findIndex((sql) => sql.includes('ADD COLUMN project_paths'))
+    applyLegacyMigrations(raw, MIGRATIONS.slice(0, before))
+    raw.exec(`INSERT INTO conversations (id, title, title_locked, agent, workspace_path, managed_workspace, created_at, updated_at)
+      VALUES ('old', 'Conversation', 0, 'claude', '/code/app', 0, 1, 1);
+      CREATE TRIGGER cancel_backfill BEFORE UPDATE ON conversations BEGIN SELECT RAISE(IGNORE); END;`)
+    raw.close()
+
+    expect(() => new TaskStore(file)).toThrow(/selected conversation projects were not backfilled/)
+    const checked = new DatabaseSync(file)
+    expect(checked.prepare('PRAGMA user_version').get()?.user_version).toBe(before)
+    expect(checked.prepare("SELECT name FROM pragma_table_info('conversations') WHERE name = 'project_paths'").get()).toBeUndefined()
+    checked.close()
+  })
+
   it('adds an empty run record to a database from before runs were kept, leaving its tasks as they were', () => {
     const raw = new DatabaseSync(file)
     const upgrade = MIGRATIONS.findIndex((sql) => sql.includes('CREATE TABLE agent_runs'))

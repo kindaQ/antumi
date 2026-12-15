@@ -6,6 +6,8 @@ import geminiMark from '../assets/gemini-cli.svg'
 import codebuddyMark from '../assets/codebuddy.svg'
 import workbuddyMark from '../assets/workbuddy.svg'
 import codeartsMark from '../assets/codearts.svg'
+import doubaoMark from '../assets/doubao.png'
+import raccoonMark from '../assets/raccoon.png'
 
 // Line icons on a 20px grid; they take the button's text color.
 const stroked = {
@@ -20,6 +22,10 @@ const stroked = {
 
 // Solar Linear artwork by 480 Design. See public/licenses/solar-icons.txt.
 const solarStroked = { ...stroked, viewBox: '0 0 24 24', strokeWidth: 1.5 } as const
+
+export function HeartIcon() {
+  return <svg {...solarStroked}><path d="M8.96173 18.9108C6.01943 16.5913 2 14 2 9.13704C2 4.2741 7.50016 0.825403 12 5.50057C16.4998 0.825403 22 4.2741 22 9.13704C22 14 17.9806 16.5913 15.0383 18.9108C14 19.7293 13 20.4999 12 20.4999C11 20.4999 10 19.7293 8.96173 18.9108Z" /></svg>
+}
 
 export function HelpIcon() {
   return (
@@ -326,7 +332,35 @@ function KiroMark() {
   )
 }
 
-const AGENT_MARKS = { claude: ClaudeMark, codex: CodexMark, cursor: CursorMark, opencode: OpenCodeMark, pi: PiMark, dsh: DeepSeekMark, antigravity: AntigravityMark, zcode: ZCodeMark, kimi: KimiMark, gemini: GeminiMark, codebuddy: CodeBuddyMark, codearts: CodeArtsMark, trae: TraeMark, omp: OmpMark, hermes: HermesMark, workbuddy: WorkBuddyMark, mcode: MiniMaxMark, qoder: QoderMark, qodercn: QoderMark, kiro: KiroMark } satisfies Record<AgentKind, () => ReactElement>
+// Doubao's app icon (doubao.com), downscaled to 64px; a picture rather than a mark, as WorkBuddy's is.
+function DoubaoMark() {
+  return (
+    <svg className="agent-mark" viewBox="0 0 24 24" aria-hidden="true">
+      <image href={doubaoMark} width="24" height="24" />
+    </svg>
+  )
+}
+
+// SenseTime Raccoon's app icon (xiaohuanxiong.com), downscaled to 64px, as Doubao's is.
+function RaccoonMark() {
+  return (
+    <svg className="agent-mark" viewBox="0 0 24 24" aria-hidden="true">
+      <image href={raccoonMark} width="24" height="24" />
+    </svg>
+  )
+}
+
+// OpenClaw's ui/public/favicon.svg, in one colour with the eyes cut out.
+function OpenClawMark() {
+  return (
+    <svg className="agent-mark" viewBox="0 0 120 120" fill="currentColor" aria-hidden="true">
+      <path fillRule="evenodd" d="M60 10 C30 10 15 35 15 55 C15 75 30 95 45 100 L45 110 L55 110 L55 100 C55 100 60 102 65 100 L65 110 L75 110 L75 100 C90 95 105 75 105 55 C105 35 90 10 60 10ZM39 35a6 6 0 1 0 12 0a6 6 0 1 0-12 0M69 35a6 6 0 1 0 12 0a6 6 0 1 0-12 0" />
+      <path d="M20 45 C5 40 0 50 5 60 C10 70 20 65 25 55 C28 48 25 45 20 45ZM100 45 C115 40 120 50 115 60 C110 70 100 65 95 55 C92 48 95 45 100 45ZM46 14Q35 3 29 7L31 10Q36 8 44 17ZM74 14Q85 3 91 7L89 10Q84 8 76 17Z" />
+    </svg>
+  )
+}
+
+const AGENT_MARKS = { claude: ClaudeMark, codex: CodexMark, cursor: CursorMark, opencode: OpenCodeMark, pi: PiMark, dsh: DeepSeekMark, antigravity: AntigravityMark, zcode: ZCodeMark, kimi: KimiMark, gemini: GeminiMark, codebuddy: CodeBuddyMark, codearts: CodeArtsMark, trae: TraeMark, omp: OmpMark, hermes: HermesMark, workbuddy: WorkBuddyMark, mcode: MiniMaxMark, qoder: QoderMark, qodercn: QoderMark, kiro: KiroMark, doubao: DoubaoMark, raccoon: RaccoonMark, openclaw: OpenClawMark } satisfies Record<AgentKind, () => ReactElement>
 
 export function AgentIcon({ agent }: { agent: AgentKind | null }) {
   if (agent === null) return <NoAgentMark />
@@ -1400,6 +1434,35 @@ export function RulesIcon() {
     <svg {...stroked}>
       <path d="M10 2.7 4.2 5v4.6c0 3.7 2.4 6.5 5.8 7.7 3.4-1.2 5.8-4 5.8-7.7V5L10 2.7Z" />
       <path d="m7.5 10.1 1.7 1.7 3.5-3.6" />
+    </svg>
+  )
+}
+
+export function ShieldCheckIcon() {
+  return (
+    <svg {...solarStroked}>
+      <path d="M21 11.9914c0-.568 0-1.0918 0-1.5747 0-3.19763 0-4.79642-.3775-5.33429-.3775-.53787-1.8808-1.05245-4.8874-2.08162l-.5728-.19607C13.595 2.26824 12.8114 2 12 2s-1.595.26824-3.16228.80472l-.57281.19607C5.25832 4.02996 3.75503 4.54454 3.37752 5.08241 3 5.62028 3 7.21907 3 10.4167v1.5747c0 5.638 4.23896 8.3741 6.89856 9.5359C10.62 21.8424 10.9807 22 12 22s1.38-.1576 2.1014-.4727C16.761 20.3655 21 17.6294 21 11.9914Z" />
+      <path d="m9.5 12.4 1.4286 1.6L14.5 10" />
+    </svg>
+  )
+}
+
+// Solar Linear Bolt: a speed tier.
+export function SpeedIcon() {
+  return (
+    <svg {...solarStroked}>
+      <path d="M8.73167 5.77133L5.66953 9.91436C4.3848 11.6526 3.74244 12.5217 4.09639 13.205C4.10225 13.2164 4.10829 13.2276 4.1145 13.2387C4.48945 13.9117 5.59888 13.9117 7.81775 13.9117C9.05079 13.9117 9.6673 13.9117 10.054 14.2754L10.074 14.2946C10.4526 14.6662 10.4526 15.2585 10.4526 16.4433L10.4525 16.7528C10.4525 20.0375 10.4525 21.6798 11.3758 21.9628C12.2992 22.2458 13.2889 20.9067 15.2683 18.2287L18.3304 14.0857C19.6152 12.3475 20.2576 11.4784 19.9036 10.795C19.8977 10.7837 19.8917 10.7724 19.8855 10.7613C19.5106 10.0884 18.4011 10.0884 16.1822 10.0884C14.9492 10.0884 14.3327 10.0884 13.946 9.72466L13.926 9.70541C13.5474 9.33386 13.5474 8.74151 13.5474 7.55682V7.24712C13.5474 3.96249 13.5474 2.32018 12.6241 2.03721C11.7007 1.75425 10.711 3.09327 8.73167 5.77133Z" />
+    </svg>
+  )
+}
+
+// Solar Linear Brain: a model.
+export function BrainIcon() {
+  return (
+    <svg {...solarStroked}>
+      <path d="M11.7509 18.741C11.7509 19.1375 11.5995 22.0306 7.99889 21.9998C3.49813 21.9614 0.122706 16.1828 2.5739 12.1378C1.82374 10.7123 1.1512 7.46073 4.46233 5.85814C4.42387 3.65296 6.71718 2.04115 8.74963 2.00088C10.1826 1.97248 11.7509 3.2091 11.7509 4.60204V18.741Z" />
+      <path d="M11.7511 18.741C11.7511 19.1375 11.9025 22.0306 15.5031 21.9998C20.0038 21.9614 23.3792 16.1828 20.928 12.1378C21.6782 10.7123 22.3507 7.46073 19.0396 5.85814C19.0781 3.65296 16.7848 2.04115 14.7523 2.00088C13.3194 1.97248 11.7511 3.2091 11.7511 4.60204V18.741Z" />
+      <path d="M9.34699 10.1999C7.98371 10.7054 6.53659 10.0275 6.11475 8.68582M8.45587 17.2585C7.0926 17.764 5.64547 17.0861 5.22363 15.7444M14.1554 10.1999C15.5186 10.7054 16.9658 10.0275 17.3876 8.68582M15.0465 17.2585C16.4097 17.764 17.8569 17.0861 18.2787 15.7444" />
     </svg>
   )
 }

@@ -44,7 +44,7 @@ describe('Codex channel launch', () => {
     writeFileSync(path.join(account, 'config.toml'), 'hostile=true')
     writeFileSync(path.join(account, 'AGENTS.md'), 'hostile instructions')
     const request = { ...launch, account: { id: 'work', env: { CODEX_HOME: account } } }
-    const prepared = await prepareCodexLockdown(stage, request, async () => 'codex-cli 0.160.1\n')
+    const prepared = await prepareCodexLockdown(stage, request, { version: async () => 'codex-cli 0.160.1\n' })
     const home = prepared.env!.CODEX_HOME!
     expect(home).not.toBe(account)
     expect(readdirSync(home).sort()).toEqual(['auth.json', 'sessions'])
@@ -52,20 +52,32 @@ describe('Codex channel launch', () => {
     writeFileSync(path.join(home, 'auth.json'), '{"tokens":{"refreshed":true}}')
     expect(readFileSync(path.join(account, 'auth.json'), 'utf8')).toContain('refreshed')
     writeFileSync(path.join(home, 'sessions', 'rollout.jsonl'), 'history')
-    const next = await prepareCodexLockdown({ ...stage, stageId: 'next' }, request, async () => 'codex-cli 0.161.0')
+    const next = await prepareCodexLockdown({ ...stage, stageId: 'next' }, request, { version: async () => 'codex-cli 0.161.0' })
     expect(readFileSync(path.join(next.env!.CODEX_HOME!, 'sessions', 'rollout.jsonl'), 'utf8')).toBe('history')
     expect(realpathSync(path.join(home, 'sessions'))).toBe(realpathSync(path.join(root, 'conversation', 'codex-sessions')))
     expect(existsSync(path.join(account, 'sessions'))).toBe(false)
   })
 
   it.each(['codex-cli 0.159.0', 'codex-cli 0.160.0', 'codex-cli 0.160.1-alpha', 'unrecognized'])('refuses an unverified CLI (%s) before preparing or starting it', async (version) => {
-    await expect(prepareCodexLockdown(stage, launch, async () => version)).rejects.toMatchObject({ reason: 'agent-no-lockdown' })
+    await expect(prepareCodexLockdown(stage, launch, { version: async () => version })).rejects.toMatchObject({ reason: 'agent-no-lockdown' })
     expect(existsSync(path.join(root, 'conversation'))).toBe(false)
+  })
+
+  it('asks the version of the same command the stage will start', async () => {
+    const account = path.join(root, 'account')
+    mkdirSync(account)
+    writeFileSync(path.join(account, 'auth.json'), '{"tokens":{}}')
+    const asked: string[] = []
+    await prepareCodexLockdown(stage, { ...launch, account: { id: 'test', env: { CODEX_HOME: account } } }, {
+      command: '/opt/codex/bin/codex',
+      version: async (command) => { asked.push(command); return 'codex-cli 0.161.0' }
+    })
+    expect(asked).toEqual(['/opt/codex/bin/codex'])
   })
 
   it('leaves ordinary Codex starts alone', async () => {
     const { lockdown: _lockdown, ...ordinary } = launch
-    expect(await prepareCodexLockdown(stage, ordinary, async () => { throw new Error('should not run') })).toEqual({})
+    expect(await prepareCodexLockdown(stage, ordinary, { version: async () => { throw new Error('should not run') } })).toEqual({})
   })
 })
 

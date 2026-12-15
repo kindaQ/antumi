@@ -27,7 +27,7 @@ function bootstrap(kind: AgentKind, options: ChatStageOptions): ChatRecord[] {
     const model = JSON.stringify(['test', 'model'])
     const configs = [
       { id: 'model', category: 'model', name: 'Model', currentValue: model, options: [{ value: model, name: 'Test model' }] },
-      { id: 'antumi.permissionMode', category: 'mode', name: 'Mode', currentValue: 'ask', options: DSH_MODES.map((value) => ({ value, name: value })) }
+      { id: 'antumi.permissionMode', category: 'mode', name: 'Mode', currentValue: 'workspace-write', options: DSH_MODES.map((value) => ({ value, name: value })) }
     ]
     due()
     receive({ id: 'dsh-init', result: { protocolVersion: 1, _meta: { antumiDshRuntime: DSH_RUNTIME_VERSION } } })

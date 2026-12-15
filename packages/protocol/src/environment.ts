@@ -31,7 +31,9 @@ export const EnvironmentCheck = AgentAuthentication.extend({
   // Older cores leave the reason unknown; a version string alone does not prove incompatibility.
   problem: z.enum(['incompatible-version', 'probe-failed']).optional(),
   // The command comes from the desktop app and the agent needs a standalone CLI.
-  requiresStandaloneCli: z.literal(true).optional()
+  requiresStandaloneCli: z.literal(true).optional(),
+  // Core can start accounts.login for the CLI's own account without managing extra accounts.
+  nativeAccountLogin: z.literal(true).optional()
 })
 export type EnvironmentCheck = z.infer<typeof EnvironmentCheck>
 

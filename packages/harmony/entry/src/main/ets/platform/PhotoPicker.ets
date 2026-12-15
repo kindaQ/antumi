@@ -8,6 +8,17 @@ export interface PickedPhoto {
   bytes: Uint8Array;
   width: number;
   height: number;
+  // Its file's name in the gallery, '' where the picker gives none.
+  name: string;
+}
+
+function nameOf(uri: string): string {
+  const last = uri.split('/').pop() ?? '';
+  try {
+    return decodeURIComponent(last);
+  } catch (error) {
+    return last;
+  }
 }
 
 // Core takes up to 10 MB; a phone photo is re-encoded well under that, at most 2560 px on its long
@@ -44,7 +55,7 @@ async function prepare(uri: string): Promise<PickedPhoto | null> {
     try {
       const packed = await packer.packToData(pixels, { format: 'image/jpeg', quality: 80 });
       if (packed.byteLength > MAX_BYTES) return null;
-      return { bytes: new Uint8Array(packed), width: width, height: height };
+      return { bytes: new Uint8Array(packed), width: width, height: height, name: nameOf(uri) };
     } finally {
       packer.release();
       pixels.release();

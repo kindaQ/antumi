@@ -161,6 +161,57 @@ export class McpServerStore {
     })
   }
 
+  // Takes in a server from a configuration file, which names its keys but never their values: the
+  // ones this home already holds under the same names are kept, and one missing any is saved
+  // disabled for the user to fill in. A new or changed transport is saved disabled too: the file's
+  // own enabled flag never starts one. incomplete: the file left out its arguments or address path,
+  // so this home's secrets were saved for a different destination and are not inherited. Nothing is
+  // reached or run.
+  importServer(input: Pick<McpServer, 'name' | 'enabled' | 'agents' | 'transport'> & { incomplete?: boolean }): Promise<{ server: McpServer; missing: string[] }> {
+    return this.serially(async () => {
+      const previous = this.servers.find((each) => each.name === input.name) ?? null
+      const plan = this.planImport(input)
+      const now = Date.now()
+      const server: McpServer = {
+        // Unchanged, it stays as this home left it (on or off); changed, new or incomplete, it waits disabled.
+        name: input.name, enabled: plan.enabled, agents: [...new Set(input.agents)], transport: plan.transport,
+        createdAt: previous?.createdAt ?? now, updatedAt: now
+      }
+      // The settings file and the credential file cannot be committed together. The settings write
+      // is atomic and goes last; if it fails, put the credentials back so the old entry keeps the
+      // secrets it was saved with instead of pointing at another destination's values.
+      const before = this.credentials.get(PROVIDER, server.name)
+      const credentialsChanged = JSON.stringify(before?.payload ?? {}) !== JSON.stringify(plan.values)
+      if (credentialsChanged) {
+        if (Object.keys(plan.values).length > 0) await this.credentials.set(PROVIDER, server.name, { kind: 'mcp', payload: plan.values, account: null, updatedAt: now })
+        else await this.credentials.delete(PROVIDER, server.name)
+      }
+      const servers = previous ? this.servers.map((each) => each.name === previous.name ? server : each) : [...this.servers, server]
+      try {
+        await writePrivateJson(this.file, { version: 1, servers })
+      } catch (error) {
+        try {
+          if (credentialsChanged && before) await this.credentials.set(PROVIDER, server.name, before)
+          else if (credentialsChanged) await this.credentials.delete(PROVIDER, server.name)
+        } catch {
+          console.error('[antumi-core] could not restore MCP credentials after a failed import')
+          throw new Rejection('mcp-import-credential-restore-failed')
+        }
+        throw error
+      }
+      this.servers = servers
+      this.changed(servers)
+      return { server, missing: plan.missing }
+    })
+  }
+
+  // What importServer would decide, without writing: a preview reads this to report a server that
+  // will start disabled for the same reasons the import leaves it so.
+  planImport(input: Pick<McpServer, 'name' | 'enabled' | 'agents' | 'transport'> & { incomplete?: boolean }): McpImportPlan {
+    const previous = this.servers.find((each) => each.name === input.name) ?? null
+    return planMcpImport(input, previous, (name) => this.credentials.get(PROVIDER, name)?.payload ?? null)
+  }
+
   setEnabled(name: string, enabled: boolean): Promise<McpServer> {
     return this.serially(async () => {
       const server = { ...this.require(name), enabled, updatedAt: Date.now() }
@@ -178,10 +229,73 @@ export class McpServerStore {
   }
 }
 
+// The list a server would be written to, and the secrets it would keep, for an import or its preview.
+export type McpImportPlan = {
+  transport: McpTransport
+  values: Record<string, string>
+  missing: string[]
+  enabled: boolean
+  // A server of this name is here and runs elsewhere (command, arguments, folder or address).
+  moved: boolean
+}
+
+function planMcpImport(
+  input: Pick<McpServer, 'name' | 'enabled' | 'agents' | 'transport'> & { incomplete?: boolean },
+  previous: McpServer | null,
+  storedFor: (name: string) => Record<string, string> | null
+): McpImportPlan {
+  const given = input.transport
+  // A file is not trusted with a scheme this home cannot reach; a username or password in the
+  // address is dropped, and the rest of the address is the server's own.
+  const url = given.type === 'http' ? transferUrl(given.url) : null
+  // Secrets are kept only where they were saved to go: a file must not redirect them by naming
+  // another command, argument list, folder or address under a name this home already holds.
+  const sameDestination = input.incomplete !== true && previous !== null && (given.type === 'stdio'
+    ? previous.transport.type === 'stdio' && previous.transport.command === given.command && sameArgs(previous.transport.args, given.args) && previous.transport.cwd === (given.cwd || null)
+    : previous.transport.type === 'http' && previous.transport.url === url)
+  const stored = sameDestination && previous ? storedFor(previous.name) ?? {} : {}
+  const values: Record<string, string> = {}
+  const missing: string[] = []
+  const keep = (keys: readonly string[], key: (name: string) => string): string[] => keys.map((name) => {
+    const value = stored[key(name)]
+    if (value === undefined) missing.push(name)
+    else values[key(name)] = value
+    return name
+  })
+  const transport: McpTransport = given.type === 'stdio'
+    ? { type: 'stdio', command: given.command, args: given.args, cwd: given.cwd || null, envKeys: keep(given.envKeys, envKey) }
+    : { type: 'http', url: url ?? checkUrl(given.url), headerKeys: keep(given.headerKeys, headerKey) }
+  if (transport.type === 'stdio' && transport.cwd !== null && !path.isAbsolute(transport.cwd)) {
+    throw new Rejection('mcp-relative-cwd', '工作目录要写绝对路径')
+  }
+  const agents = [...new Set(input.agents)]
+  const unchanged = sameDestination && previous !== null &&
+    agents.length === previous.agents.length && agents.every((agent) => previous.agents.includes(agent)) &&
+    (transport.type === 'stdio'
+      ? previous.transport.type === 'stdio' && sameArgs(previous.transport.envKeys, transport.envKeys)
+      : previous.transport.type === 'http' && sameArgs(previous.transport.headerKeys, transport.headerKeys))
+  return { transport, values, missing, enabled: unchanged && previous?.enabled === true && missing.length === 0, moved: previous !== null && !sameDestination }
+}
+
 // Plain http to any host, as a machine on the user's own network may serve no TLS; the settings
 // warn that its headers go in the clear.
 function checkUrl(url: string): string {
   const parsed = new URL(url)
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new Rejection('mcp-bad-url', '地址要以 http:// 或 https:// 开头')
+  return parsed.href
+}
+
+function sameArgs(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((arg, index) => arg === right[index])
+}
+
+// A configuration file carries the address another computer uses. A scheme this home cannot reach
+// is refused; a username or password in the address is a credential and is dropped, the rest of the
+// URL — path, query and fragment included — is the server's own address. Nothing is opened here.
+function transferUrl(text: string): string {
+  const parsed = new URL(text)
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new Rejection('mcp-bad-url', '地址要以 http:// 或 https:// 开头')
+  parsed.username = ''
+  parsed.password = ''
   return parsed.href
 }

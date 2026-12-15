@@ -1,4 +1,4 @@
-import { CHAT_PERMISSION_MODES, ChatPermissionMode, resolveDefaultPermissionMode, startModes, type ChatModel } from '@antumi/protocol'
+import { COMMON_PERMISSION_MODES, ChatSettings, resolveDefaultPermissionMode, startModes, type ChatModel } from '@antumi/protocol'
 import { askConfirm } from '../confirm-dialog'
 import { setChatSettings, useCore } from '../core-store'
 import { getLocale, t } from '../i18n'
@@ -12,7 +12,7 @@ import { SettingsRow } from './SettingsControls'
 // agents whose auto mode depends on the picked model (such as Claude Code).
 const AUTO_CAPABLE_MODEL: ChatModel = { id: '', label: '', description: null, efforts: [], isDefault: true, autoMode: true }
 
-async function chooseDefaultPermissionMode(next: ChatPermissionMode | null): Promise<void> {
+async function chooseDefaultPermissionMode(next: NonNullable<ChatSettings['defaultPermissionMode']> | null): Promise<void> {
   if (next === 'bypass' && !await askConfirm({ message: t('SettingsPage.confirmDefaultPermissionBypass'), confirm: t('ChatPlan.allowEverything') })) return
   await setChatSettings({ defaultPermissionMode: next })
 }
@@ -27,7 +27,7 @@ export function DefaultPermissionModeSettings() {
   const current = chatSettings.defaultPermissionMode
   const options: PickerOption[] = [
     { value: '', label: t('SettingsPage.defaultPermissionKeepExisting'), description: t('SettingsPage.defaultPermissionKeepExistingDescription') },
-    ...CHAT_PERMISSION_MODES.map((mode) => ({
+    ...COMMON_PERMISSION_MODES.map((mode) => ({
       value: mode,
       label: globalPermissionModeLabel(mode),
       description: globalPermissionModeDescription(mode)
@@ -64,7 +64,7 @@ export function DefaultPermissionModeSettings() {
               void chooseDefaultPermissionMode(null)
               return
             }
-            const parsed = ChatPermissionMode.safeParse(value)
+            const parsed = ChatSettings.shape.defaultPermissionMode.unwrap().unwrap().safeParse(value)
             if (parsed.success) void chooseDefaultPermissionMode(parsed.data)
           }}
         />

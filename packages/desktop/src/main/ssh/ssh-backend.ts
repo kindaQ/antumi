@@ -13,6 +13,7 @@ import {
 } from '../linux-backend/linux-backend'
 import type { LinuxResult, LinuxTarget } from '../linux-backend/linux-target'
 import type { FetchNode } from '../linux-backend/managed-node'
+import { installPhoneHelper } from '../linux-backend/phone-helper'
 import { runOverSsh, spawnOverSsh, sshExecutable, type SshHost } from './ssh-command'
 
 // Daemon and core on a server reached over SSH (docs/REMOTE.md): what the connection and the server
@@ -162,8 +163,9 @@ export async function ensureSshBackend(options: SshBackendOptions): Promise<SshB
   const found = await findSshBackendPlace(options)
   if (!found.ok) return found
   const { place, archive } = found
+  const target = sshTarget(options.host, place.destination)
   const started = await ensureLinuxBackend({
-    target: sshTarget(options.host, place.destination),
+    target,
     place,
     version: options.version,
     archive,
@@ -174,6 +176,9 @@ export async function ensureSshBackend(options: SshBackendOptions): Promise<SshB
     ...(options.exitGraceMs === undefined ? {} : { exitGraceMs: options.exitGraceMs })
   })
   if (!started.ok) return started
+  // Best effort: the helper is what lets a phone start this backend and pair over SSH. It is
+  // written only for SSH backends, not for WSL, where no phone can reach it.
+  await installPhoneHelper(target, place).catch(() => false)
   options.report?.('tunnel')
   return { ok: true, place, endpoint: started.endpoint }
 }

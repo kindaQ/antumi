@@ -1,6 +1,6 @@
 import { t } from '../i18n'
 import { useEffect, useMemo, useState } from 'react'
-import { teamCallsStopped, teamCallsWaitingOnUser, type AgentKind, type ChatItem, type Conversation, type Discussion, type DiscussionMember } from '@antumi/protocol'
+import { teamCallsStopped, teamCallsWaitingOnUser, type AgentKind, type AgentProfile, type ChatItem, type Conversation, type Discussion, type DiscussionMember } from '@antumi/protocol'
 import type { AskedCall } from '../agent-requests'
 import { openAgentCall, useAgentCalls, useAgentCallsSupported } from '../agent-calls'
 import { tasksWaitingOnYou, useTaskCalls } from '../task-calls'
@@ -13,6 +13,7 @@ import { PendingRequests } from './ChatDock'
 import { ChatRoots } from './ChatMarkdown'
 import type { RequestItem } from './ChatRequestCards'
 import { ChatPaths } from './ChatToolCard'
+import { ProfileAvatar } from './AgentAvatar'
 import { AgentIcon } from './icons'
 import { AgentCallQuestions } from './AgentCallQuestions'
 import { waiterShows } from '../agent-requests'
@@ -24,7 +25,13 @@ type StateItem = Extract<ChatItem, { kind: 'state' }>
 // asked: the delegation it asks its caller through, whose open question it waits on instead of an
 // approval of its own. note: what it waits for when there is nothing to answer here (a team paused,
 // or stopped), said instead, with open as the way to it; it has no conversation then.
-export type Waiter = { id: string; name: string; agent: AgentKind; open: () => void; openLabel?: string } & ({ conversationId: string; asked?: AskedCall; note?: undefined } | { conversationId?: undefined; note: string })
+export type Waiter = { id: string; name: string; agent: AgentKind; profile?: AgentProfile | null; profileId?: string | null; open: () => void; openLabel?: string } & ({ conversationId: string; asked?: AskedCall; note?: undefined } | { conversationId?: undefined; note: string })
+
+function WaiterAvatar({ waiter }: { waiter: Pick<Waiter, 'profile' | 'profileId' | 'agent'> }) {
+  if (waiter.profile) return <ProfileAvatar profile={waiter.profile} />
+  if (waiter.profileId) return <ProfileAvatar profile={{ id: waiter.profileId, agent: waiter.agent }} />
+  return <AgentIcon agent={waiter.agent} />
+}
 
 // A member's own conversation, where all of its turn is: it is kept out of the list, so it may need
 // fetching before it can be shown.
@@ -80,11 +87,11 @@ export function AgentRequests({ waiting, label }: { waiting: readonly Waiter[]; 
           ? <div className="agent-requests-tabs" role="tablist" aria-label={label}>
             {waiting.map((waiter) => (
               <button key={waiter.id} type="button" role="tab" aria-selected={waiter === shown} className="agent-requests-tab" onClick={() => setPicked(waiter.id)}>
-                <AgentIcon agent={waiter.agent} />{waiter.name}
+                <WaiterAvatar waiter={waiter} />{waiter.name}
               </button>
             ))}
           </div>
-          : <span className="agent-requests-who"><AgentIcon agent={shown.agent} />{t('AgentRequests.waits', { name: shown.name })}</span>}
+          : <span className="agent-requests-who"><WaiterAvatar waiter={shown} />{t('AgentRequests.waits', { name: shown.name })}</span>}
         <span className="chat-dock-spacer" />
         <button type="button" className="link-button" onClick={shown.open}>{shown.openLabel ?? t('AgentRequests.openConversation')}</button>
       </div>
@@ -98,7 +105,7 @@ export function AgentRequests({ waiting, label }: { waiting: readonly Waiter[]; 
 // A group chat's members waiting on the user.
 export function DiscussionRequests({ discussion }: { discussion: Discussion }) {
   const waiting = useMemo(() => discussion.members.filter((member) => member.status === 'awaiting').map((member): Waiter => ({
-    id: member.id, name: member.name, agent: member.agent, conversationId: member.conversationId, open: () => void openMember(member)
+    id: member.id, name: member.name, agent: member.agent, profileId: member.profileId, conversationId: member.conversationId, open: () => void openMember(member)
   })), [discussion.members])
   return <AgentRequests waiting={waiting} label={t('AgentRequests.membersLabel')} />
 }
@@ -112,19 +119,20 @@ export function DelegationRequests({ conversation }: { conversation: Conversatio
   const { calls: teams } = useTeamCalls(supported ? conversation.id : null)
   const waiting = useMemo(() => [
     ...(calls ?? []).filter((call) => call.state === 'awaiting').map((call): Waiter => ({
-      id: call.id, name: call.profile.name, agent: call.profile.agent, conversationId: call.conversationId, open: () => void openAgentCall(call), asked: call
+      id: call.id, name: call.profile.name, agent: call.profile.agent, profile: call.profile, conversationId: call.conversationId, open: () => void openAgentCall(call), asked: call
     })),
     ...tasksWaitingOnYou(tasks ?? []).map((call): Waiter => ({
-      id: call.id, name: t('HandedOutTasks.waiterName', { name: call.name, title: call.title }), agent: call.agent, conversationId: call.conversationId, open: () => selectTask(call.taskId)
+      id: call.id, name: t('HandedOutTasks.waiterName', { name: call.name, title: call.title }), agent: call.agent, profileId: call.profileId, conversationId: call.conversationId, open: () => selectTask(call.taskId)
     })),
     // A team's leader or member, on a core that says who of the team waits (team-call-waiting).
     ...teamCallsWaitingOnUser(teams ?? []).map(({ call, conversationId, member }): Waiter => ({
-      id: `${call.id}:${conversationId}`, name: t('TeamCalls.waiterName', { name: member.name, team: call.squad.name }), agent: member.agent, conversationId, open: () => selectTask(call.taskId)
+      id: `${call.id}:${conversationId}`, name: t('TeamCalls.waiterName', { name: member.name, team: call.squad.name }), agent: member.agent, profileId: member.profileId, conversationId, open: () => selectTask(call.taskId)
     })),
     // A team waiting with nothing to answer here: said, with the way to its task.
     ...teamCallsStopped(teams ?? []).map((call): Waiter => ({
       id: `${call.id}:stopped`, name: t('TeamCalls.stoppedName', { team: call.squad.name }),
       agent: call.squad.members.find((member) => member.id === call.squad.leaderId)?.agent ?? 'claude',
+      profileId: call.squad.members.find((member) => member.id === call.squad.leaderId)?.profileId,
       note: t(call.state === 'paused' ? 'TeamCalls.pausedNote' : 'TeamCalls.stoppedNote'), open: () => selectTask(call.taskId), openLabel: t('TeamCalls.openTask')
     }))
   ], [calls, tasks, teams])

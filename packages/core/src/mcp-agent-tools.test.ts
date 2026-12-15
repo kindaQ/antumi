@@ -98,6 +98,36 @@ describe('agent delegation MCP', () => {
     expect((await older.run({ agent: 'codex', capability: 'develop', instruction: 'Rename', ref: 'r-2', workspace: 'worktree' })).content[0]!.text).toContain('不支持 worktree 委派')
     expect(sent.filter((frame) => frame.method === 'agentCalls.dispatch')).toHaveLength(1)
   })
+
+  it('lists speed tiers for a saved Codex agent and forwards an explicit selection only to supporting cores', async () => {
+    const id = '00000001-0000-4000-8000-000000000000'
+    const profileId = '00000002-0000-4000-8000-000000000000'
+    const tiers = [{ id: 'priority', name: 'Fast', description: 'Increased usage' }]
+    const responses: Record<string, unknown> = {
+      'agentCalls.targets': [{ profileId, name: 'Sol', description: '', agent: 'codex', capability: 'readOnly', readOnly: true,
+        model: 'gpt-6.2-sol', quota: { state: 'unknown', window: null, stale: false } }],
+      'conversations.chatCatalog': { models: [{ id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', description: null, isDefault: true, efforts: ['low'], serviceTiers: tiers }] }
+    }
+    const features = ['direct-agent-calls', 'delegation-service-tier']
+    const sent: { method: string; params: unknown }[] = []
+    const frameSchema = z.object({ id: z.number(), method: z.string(), params: z.unknown() })
+    const client = createRpcClient((text) => {
+      const frame = frameSchema.parse(JSON.parse(text))
+      sent.push(frame)
+      queueMicrotask(() => client.receive(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: responses[frame.method] ?? {} })))
+    })
+    const rpc: RpcConnection = { ...client, features, close: () => {}, closed: new Promise(() => {}) }
+    const tools = (enabled: string[]) => agentToolsOverCore(async (action) => action(rpc), id, enabled)
+    const dispatch = (enabled: string[]) => tools(enabled).find((tool) => tool.spec.name === 'antumi_agent_dispatch')!
+    const list = await tools(features).find((tool) => tool.spec.name === 'antumi_agent_list')!.run({})
+    expect(JSON.parse(list.content[0]!.text)).toMatchObject([{ id: profileId, model: 'gpt-6.2-sol', serviceTiers: tiers }])
+    expect(JSON.stringify(dispatch(features).spec.inputSchema)).toContain('"serviceTier"')
+    expect(JSON.stringify(dispatch([]).spec.inputSchema)).not.toContain('"serviceTier"')
+    const input = { profileId, instruction: 'Review', ref: 'speed', serviceTier: 'priority' }
+    expect((await dispatch([]).run(input)).content[0]!.text).toContain('不支持指定委派的速度档')
+    await dispatch(features).run(input)
+    expect(sent.filter((frame) => frame.method === 'agentCalls.dispatch').map((frame) => frame.params)).toEqual([{ id, ...input }])
+  })
   it('offers a member a scope only on a core that keeps members to it', async () => {
     const sent: { method: string; params: unknown }[] = []
     const client = createRpcClient((text) => {

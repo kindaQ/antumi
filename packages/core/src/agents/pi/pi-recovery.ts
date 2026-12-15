@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { launchDir, privateDir, writePrivateFile } from '../../stage-launch'
 import type { AgentLaunch, AgentStage } from '../agent-adapter'
+import { prepareIsolatedHistoryHome } from '../isolated-history'
 import { writePiExtension } from './pi-extension'
 
 function absent(error: unknown): undefined {
@@ -11,9 +12,11 @@ function absent(error: unknown): undefined {
 
 export async function preparePiRecovery(stage: AgentStage, launch: AgentLaunch): Promise<{ args: string[]; env: Record<string, string> }> {
   const home = path.join(launchDir(stage), 'pi-home')
-  const sessions = path.join(stage.sessionsRoot, stage.conversationId, 'pi-sessions')
+  const sessions = launch.isolatedHistory
+    ? await prepareIsolatedHistoryHome(stage.sessionsRoot, 'pi')
+    : path.join(stage.sessionsRoot, stage.conversationId, 'pi-sessions')
   await privateDir(home)
-  await privateDir(sessions)
+  if (!launch.isolatedHistory) await privateDir(sessions)
   if (!launch.provider) {
     const configured = process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), '.pi', 'agent')
     const source = configured.startsWith('~/') ? path.join(os.homedir(), configured.slice(2)) : path.resolve(launch.cwd ?? process.cwd(), configured)

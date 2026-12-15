@@ -19,12 +19,31 @@ export const trae: AgentDescriptor = {
       outdated: { status: 'Requires TRAE CLI 2.0', hint: ', version 0.217.0 or later; TRAE CLI 1.0 does not speak ACP' }
     },
     usageWhere: 'Check each account in Settings → Accounts',
-    accountSites: [{ id: 'cn', label: 'China (trae.cn)' }, { id: 'intl', label: 'International (trae.ai)' }]
+    accountSites: [{ id: 'cn', label: 'China (trae.cn)' }, { id: 'intl', label: 'International (trae.ai)' }],
+    accountCheckin: {
+      sites: ['cn'],
+      enable: {
+        label: 'Enable TRAE check-in',
+        hint: 'Only once this is on does Antumi read the sign-in of TRAE China accounts to show and claim their daily check-in, through a private TRAE interface. Off by default.'
+      },
+      hint: 'Checking in uses the device ID of TRAE’s China IDE on this computer (without it you can only see the status), and one computer can check in one account a day. TRAE does not offer check-in to other programs, and checking in with one may break its terms; this switch is yours to decide, and is off by default.',
+      deviceMissing: 'install TRAE’s China IDE on this computer and open it once to check in'
+    }
   } },
   label: 'TRAE CLI',
   cli: 'traecli',
   setup: 'account',
   accountSites: [{ id: 'cn', label: '国内版（trae.cn）' }, { id: 'intl', label: '国际版（trae.ai）' }],
+  // Only the China site has a daily check-in.
+  accountCheckin: {
+    sites: ['cn'],
+    enable: {
+      label: '启用 TRAE 签到',
+      hint: '开启后 Antumi 才会读取国内版 TRAE 账号的登录信息，通过 TRAE 的私有接口查询和领取每日签到。默认关闭。'
+    },
+    hint: '签到用的是这台电脑上 TRAE 国内版 IDE 的设备号（没装只能看状态），一台电脑一天只能给一个账号签到。TRAE 没有把签到开放给其他程序，用程序代签可能违反它的条款；这个开关由你自己决定，默认关闭。',
+    deviceMissing: '要先在这台电脑上安装并打开一次 TRAE 国内版 IDE 才能签到'
+  },
   modes: {
     acceptEdits: { label: '工作区编辑', description: '在项目里自由修改，越界时才问' },
     plan: { label: '规划', description: '只读代码、给出计划，你确认后才动手' },

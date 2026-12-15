@@ -349,6 +349,20 @@ export class TerminalService {
     }
   }
 
+  // A deleted conversation's commands stop, and their tabs go once stopped: nothing is left to read
+  // them for. One that will not stop keeps its tab, so a process still running is never hidden.
+  async closeForConversation(conversationId: string): Promise<void> {
+    try {
+      await this.stopForConversation(conversationId)
+    } finally {
+      for (const row of this.rows()) {
+        if (row.conversationId !== conversationId || row.exited !== 1) continue
+        this.remove(row.sessionId)
+        await this.daemon.request('release', { sessionId: row.sessionId }).catch(() => {})
+      }
+    }
+  }
+
   // Ends the shell; its row goes at once rather than waiting for the exit event. An agent's
   // command that already ended leaves its output with the daemon until now.
   async kill(id: string): Promise<void> {

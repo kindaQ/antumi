@@ -21,7 +21,9 @@ export function runTime(run: ScheduledRun): string {
   return time.format(run.dueAt ?? run.createdAt)
 }
 
-export function runError(run: ScheduledRun): string | null {
+export function runError(run: Pick<ScheduledRun, 'error'>): string | null {
   if (run.error === 'conversation-archived') return t('routineConversationArchived')
+  if (run.error === 'provider-route-busy') return t('providerRouteBusy')
+  if (run.error === 'chat-busy') return t('chatBusy')
   return run.error === 'previous-running' ? null : run.error
 }

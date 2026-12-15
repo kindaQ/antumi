@@ -4,10 +4,13 @@ import { fileTranscriptSource, type FileTranscriptParser } from '../../file-tran
 import { TranscriptBuilder, transcriptImages } from '../../transcript-builder'
 import { array, contentText, json, number, object, string, timestamp } from '../../transcript-values'
 
-export function dshSessionsRoot(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string {
+export function dshHome(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string {
   const configured = env.DSH_HOME?.trim() ? env.DSH_HOME : path.join(home, '.dsh')
-  const root = configured.startsWith('~/') ? path.join(home, configured.slice(2)) : configured
-  return path.join(root, 'sessions')
+  return configured.startsWith('~/') ? path.join(home, configured.slice(2)) : configured
+}
+
+export function dshSessionsRoot(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string {
+  return path.join(dshHome(env, home), 'sessions')
 }
 
 function attachmentParts(content: unknown, file: string): unknown[] {

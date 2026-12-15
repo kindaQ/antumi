@@ -5,8 +5,10 @@ import { chatRows } from '../entry/src/main/ets/model/chat-rows'
 import { diffCounts, modeName, runSummary, toolLabel, toolStatus, turnText, usageLimitText } from '../entry/src/main/ets/model/chat-text'
 import { backgroundCount, backgroundLabel, backgroundWork, bareCommand, canStop, limitText } from '../entry/src/main/ets/model/background'
 import { checklistDone, checklistOpen, currentStep, doneTodoCount, openTodoCount, parseTodoGroups, todoGroupDone, todoView } from '../entry/src/main/ets/model/todos'
-import { listed, parseCachedConversation, parseConversation, waitingCount, where } from '../entry/src/main/ets/model/conversation'
+import { parseCachedConversation, parseConversation, where } from '../entry/src/main/ets/model/conversation'
+import { listed, waitingCount } from '../entry/src/main/ets/model/listed-conversations'
 import { parseJson } from '../entry/src/main/ets/link/json'
+import { agentTakesServiceTiers, keptStartTier, serviceTierChoices, serviceTierName } from '../entry/src/main/ets/model/service-tier'
 import type { JsonRecord } from '../entry/src/main/ets/link/json'
 import { useResourceWords } from './words'
 
@@ -161,11 +163,20 @@ describe('the HarmonyOS chat model', () => {
       { ...base, id: id(5), parentConversationId: id(1), chat: { turn: 'awaiting', request: question('c') } },
       { ...base, id: id(6), helperOf: id(1), chat: { turn: 'awaiting', request: question('d') } },
       { ...base, id: id(7), archivedAt: 3, chat: { turn: 'awaiting', request: question('e') } },
-      { ...base, id: id(8), sessionId: null, chat: { turn: 'awaiting', request: question('f') } }
+      { ...base, id: id(8), sessionId: null, chat: { turn: 'awaiting', request: question('f') } },
+      // A team's and a group chat's member waiting count; a locked chat platform conversation does
+      // not, one the agent opened does.
+      { ...base, id: id(9), squadRunId: id(1), chat: { turn: 'awaiting', request: question('g') } },
+      { ...base, id: `a${id(1).slice(1)}`, discussionId: id(1), chat: { turn: 'idle', request: question('h', true) } },
+      { ...base, id: `b${id(1).slice(1)}`, channel: { channelId: id(2), platform: 'slack', asker: 'U1', place: 'C1' }, chat: { turn: 'awaiting', request: question('i') } },
+      { ...base, id: `c${id(1).slice(1)}`, channel: { channelId: id(2), platform: 'slack', asker: 'U1', place: 'C1', open: true }, chat: { turn: 'awaiting', request: question('j') } }
     ]
     const phone = all.map((each) => parseConversation(each)!)
-    expect(waitingCount(phone)).toBe(3)
-    expect(waitingCount(phone)).toBe(protocolWaitingCount(all.map((each) => ProtocolConversation.parse(each))))
+    expect(waitingCount(phone, new Map())).toBe(6)
+    expect(waitingCount(phone, new Map())).toBe(protocolWaitingCount(all.map((each) => ProtocolConversation.parse(each))))
+    // Through the offline cache, the same.
+    const cached = phone.map((each) => parseCachedConversation(JSON.parse(JSON.stringify(each)))!)
+    expect(waitingCount(cached, new Map())).toBe(6)
   })
 
   it('shows the options a stopped agent starts with next, as the desktop does', () => {
@@ -175,16 +186,43 @@ describe('the HarmonyOS chat model', () => {
       effort: 'max', queue: [], context: null, activity: null }]))!
     const next = (conversation: Record<string, unknown>) => {
       const read = parseConversation({ ...base, ...conversation })!
-      return shownOptions(stage, { running: read.sessionId !== null, permissionMode: read.permissionMode, model: read.nextModel, effort: read.nextEffort })
+      return shownOptions(stage, { running: read.sessionId !== null, permissionMode: read.permissionMode, model: read.nextModel, effort: read.nextEffort, serviceTier: read.nextServiceTier })
     }
     // Stopped, a model picked on the phone is the one shown; its effort is its own default until one is picked.
-    expect(next({ chatOptions: { permissionMode: 'plan', model: 'sonnet', effort: null } })).toEqual({ permissionMode: 'plan', model: 'sonnet', effort: null })
-    expect(next({ chatOptions: { permissionMode: null, model: 'opus', effort: 'high' } })).toEqual({ permissionMode: 'default', model: 'opus', effort: 'high' })
+    expect(next({ chatOptions: { permissionMode: 'plan', model: 'sonnet', effort: null } })).toEqual({ permissionMode: 'plan', model: 'sonnet', effort: null, serviceTier: null })
+    expect(next({ chatOptions: { permissionMode: null, model: 'opus', effort: 'high' } })).toEqual({ permissionMode: 'default', model: 'opus', effort: 'high', serviceTier: null })
     // Nothing picked since: as the last stage left it. An older core sends no choices at all.
-    expect(next({ chatOptions: { permissionMode: null, model: null, effort: null } })).toEqual({ permissionMode: 'default', model: 'opus', effort: 'max' })
-    expect(next({})).toEqual({ permissionMode: 'default', model: 'opus', effort: 'max' })
+    expect(next({ chatOptions: { permissionMode: null, model: null, effort: null } })).toEqual({ permissionMode: 'default', model: 'opus', effort: 'max', serviceTier: null })
+    expect(next({})).toEqual({ permissionMode: 'default', model: 'opus', effort: 'max', serviceTier: null })
     // Running, the agent's own report wins.
-    expect(next({ sessionId: 's', chatOptions: { permissionMode: 'plan', model: 'sonnet', effort: null } })).toEqual({ permissionMode: 'default', model: 'opus', effort: 'max' })
+    expect(next({ sessionId: 's', chatOptions: { permissionMode: 'plan', model: 'sonnet', effort: null } })).toEqual({ permissionMode: 'default', model: 'opus', effort: 'max', serviceTier: null })
+  })
+
+  it('shows a Codex conversation\'s speed tier as it shows the effort', () => {
+    const stage = latestState(parseChatItems([{ ...at, id: 'state', kind: 'state', permissionMode: 'ask', permissionModes: ['ask'], model: 'sol',
+      models: [{ id: 'sol', label: 'Sol', description: null, efforts: [], serviceTiers: [{ id: 'priority', name: 'Fast', description: '2x speed' }] },
+        { id: 'terra', label: 'Terra', description: null, efforts: [] }],
+      effort: null, serviceTier: 'priority', queue: [], context: null, activity: null }]))!
+    expect(stage.models.map((model) => model.serviceTiers)).toEqual([[{ id: 'priority', name: 'Fast', description: '2x speed' }], null])
+    const shown = (running: boolean, model: string | null, serviceTier: string | null) => shownOptions(stage, { running, permissionMode: null, model, effort: null, serviceTier }).serviceTier
+    expect(shown(true, 'terra', 'default')).toBe('priority')
+    expect(shown(false, null, null)).toBe('priority')
+    expect(shown(false, null, 'default')).toBe('default')
+    // Another model picked since: its own default, as an effort would be.
+    expect(shown(false, 'terra', null)).toBeNull()
+    const read = parseConversation({ id: 'c', title: 't', agent: 'codex', projectPaths: [], sessionId: null, updatedAt: 5, chatOptions: { permissionMode: null, model: null, effort: null, serviceTier: 'priority' } })!
+    expect(read.nextServiceTier).toBe('priority')
+    expect(parseCachedConversation(JSON.parse(JSON.stringify(read)))!.nextServiceTier).toBe('priority')
+    expect(serviceTierChoices(true, 'codex', false, stage.models[0]!.serviceTiers)).toEqual([
+      { value: 'default', label: 'Standard', detail: '' }, { value: 'priority', label: 'Fast', detail: '2x speed' }])
+    expect(serviceTierChoices(false, 'codex', false, stage.models[0]!.serviceTiers)).toBeNull()
+    expect(serviceTierChoices(true, 'codex', true, stage.models[0]!.serviceTiers)).toBeNull()
+    expect(serviceTierChoices(true, 'codex', false, null)).toBeNull()
+    expect(serviceTierName(stage.models[0]!.serviceTiers, 'priority')).toBe('Fast')
+    expect(keptStartTier(stage.models[1]!.serviceTiers, 'priority')).toBeNull()
+    expect(keptStartTier([], 'default')).toBe('default')
+    // Mirrors the descriptors.
+    expect(AGENT_KINDS.filter((agent) => agentTakesServiceTiers(agent))).toEqual(AGENT_KINDS.filter((agent) => agentDescriptor(agent).capabilities.serviceTiers))
   })
 
   it('round-trips cached conversations and every chat item kind, filling missing fields and dropping corrupt ones', () => {
@@ -212,8 +250,13 @@ describe('the HarmonyOS chat model', () => {
       starting: true,
       providerChangePending: true,
       taskId: 'task-1',
-      chatOptions: { permissionMode: 'plan', model: 'opus', effort: 'high' }
+      chatOptions: { permissionMode: 'plan', model: 'opus', effort: 'high' },
+      discussionId: 'discussion-1',
+      channel: { channelId: 'channel-1', platform: 'slack', asker: 'U1', place: 'C1' },
+      projectGroupPath: '/repo',
+      routineId: 'routine-1'
     })!
+    expect(fullConversation).toMatchObject({ discussionId: 'discussion-1', locked: true, projectGroupPath: '/repo', routineId: 'routine-1' })
     expect(parseCachedConversation(roundTrip(fullConversation))).toEqual(fullConversation)
 
     // Minimal conversation from an older cache gets safe defaults for all newer fields.
@@ -242,7 +285,19 @@ describe('the HarmonyOS chat model', () => {
       taskId: null,
       permissionMode: null,
       nextModel: null,
-      nextEffort: null
+      nextEffort: null,
+      nextServiceTier: null,
+      turnStartedAt: null,
+      lastTurnState: null,
+      profileId: null,
+      workspaceReadOnly: false,
+      referencesOnly: false,
+      squadRunId: null,
+      readOnlyByInstruction: false,
+      discussionId: null,
+      locked: false,
+      projectGroupPath: null,
+      routineId: null
     })
     expect(parseCachedConversation({ id: 'no-agent' })).toBeNull()
     expect(parseCachedConversation({ agent: 'claude' })).toBeNull()
@@ -295,7 +350,7 @@ describe('the HarmonyOS chat model', () => {
     // Older cached items missing newly added fields fill defaults instead of leaving undefined.
     const oldState = parseCachedChatItem({ id: 'st-old', stageId: STAGE, kind: 'state', state: { permissionMode: 'default' } })!
     expect(oldState.state).toEqual({
-      permissionMode: 'default', permissionModes: [], model: null, models: [], effort: null,
+      permissionMode: 'default', permissionModes: [], model: null, models: [], effort: null, serviceTier: null,
       contextUsed: null, contextWindow: null, activity: null, queue: [], steerable: false, todos: [], commands: []
     })
     const oldTool = parseCachedChatItem({ id: 't-old', stageId: STAGE, kind: 'tool', tool: { name: 'Read', status: 'weird', execution: 'weird' } })!

@@ -230,6 +230,15 @@ describe('Antumi management MCP', () => {
     expect(squads.list()[0]).toMatchObject({ name: 'Delivery team', description: 'Ships work', leaderId: team.leaderId, members: [{ name: 'Lead' }, { name: 'Developer' }] })
     expect((await use(MANAGEMENT_TOOLS.squadUpdate, { id: squad.id, leaderId: id(2) })).isError).toBe(true)
     expect(squads.list()[0]?.leaderId).toBe(team.leaderId)
+    // A member's permission mode is the user's too: it goes before the team's, so an agent could have a member allow everything.
+    const loose = { ...team, name: 'Loose team', members: team.members.map((member) => ({ ...member, permissionMode: 'bypass' })) }
+    expect((await use(MANAGEMENT_TOOLS.squadCreate, loose)).isError).toBe(true)
+    expect((await use(MANAGEMENT_TOOLS.squadUpdate, { id: squad.id, members: loose.members })).isError).toBe(true)
+    const picked = squads.list()[0]!
+    squads.update(picked.id, { ...picked, members: picked.members.map((member) => (member.capability === 'develop' ? { ...member, permissionMode: 'acceptEdits' } : member)) })
+    const renamed = picked.members.map(({ permissionMode: _mode, ...member }) => ({ ...member, role: `${member.role} (edited)` }))
+    expect((await use(MANAGEMENT_TOOLS.squadUpdate, { id: squad.id, members: renamed })).isError).toBe(false)
+    expect(squads.list()[0]?.members.map((member) => [member.capability, member.permissionMode ?? null])).toEqual(picked.members.map((member) => [member.capability, member.capability === 'develop' ? 'acceptEdits' : null]))
 
     expect((await use(MANAGEMENT_TOOLS.commandCreate, command)).isError).toBe(false)
     const saved = commands.list()[0]!

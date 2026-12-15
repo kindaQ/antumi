@@ -1,5 +1,5 @@
 import {
-  agentDescriptor, checkExecutorProfile, checkHubProfile, checkProposalProfile, executorProposal, routineProfileRun, sourceExecutors, sourceHubRun,
+  agentBypassMode, agentDescriptor, checkExecutorProfile, checkHubProfile, checkProposalProfile, executorProposal, routineProfileRun, sourceExecutors, sourceHubRun,
   type AgentKind, type AgentProfile, type AutoInvestigationConfig, type ChatPermissionMode, type SourceExecutorBlocker, type SourceHubBlocker, type SourceTaskProposal, type UnattendedMode
 } from '@antumi/protocol'
 import { Rejection } from './rejection'
@@ -41,7 +41,7 @@ export async function sourceHubLaunch(config: AutoInvestigationConfig, profiles:
   if (!profile) {
     if (!config.agent) throw new Rejection('invalid-configuration', '请选择中枢 Agent')
     const permissionMode = config.permissionMode ?? agentDescriptor(config.agent).discussionMode
-    return { agent: config.agent, permissionMode, allowBypass: permissionMode === 'bypass', readOnly: false, model: config.model, effort: config.effort, modelProvider: config.modelProvider }
+    return { agent: config.agent, permissionMode, allowBypass: permissionMode === 'bypass' || permissionMode === agentBypassMode(config.agent), readOnly: false, model: config.model, effort: config.effort, modelProvider: config.modelProvider }
   }
   const { agent } = profile
   const run = sourceHubRun(profile, config.permissionMode)
@@ -50,7 +50,7 @@ export async function sourceHubLaunch(config: AutoInvestigationConfig, profiles:
     : run.kind === 'held' ? await profiles?.heldMode(profile) ?? run.mode
     : agentDescriptor(agent).discussionMode
   // Allowing everything is the user's word on the agent, whichever mode its agent has for it.
-  const allowBypass = permissionMode === 'bypass' || (run.kind === 'held' && run.mode === 'bypass')
+  const allowBypass = permissionMode === 'bypass' || permissionMode === agentBypassMode(agent) || (run.kind === 'held' && run.mode === 'bypass')
   return {
     agent, permissionMode, allowBypass, readOnly: run.kind === 'reads',
     model: profile.model ?? undefined, effort: profile.effort ?? undefined, modelProvider: profile.modelProvider ?? undefined, profile

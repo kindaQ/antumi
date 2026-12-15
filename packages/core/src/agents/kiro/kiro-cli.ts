@@ -12,6 +12,8 @@ import { probeChatCatalog } from '../../chat-catalog'
 import { Rejection } from '../../rejection'
 import type { AgentDetection } from '../agent-adapter'
 import { AcpDriver } from '../acp/acp-driver'
+import { privateDir } from '../../stage-launch'
+import { prepareIsolatedHistoryHome, seedHistorySetting } from '../isolated-history'
 import { kiroDialect } from './kiro-dialect'
 
 const execute = promisify(execFile)
@@ -237,12 +239,22 @@ export async function kiroSignedIn(): Promise<boolean | null> {
   return parseKiroWhoami(await runProbe(command, ['whoami', '--format', 'json'], process.platform))
 }
 
+export async function prepareKiroHistory(sessionsRoot: string): Promise<string> {
+  const home = await prepareIsolatedHistoryHome(sessionsRoot, 'kiro')
+  const settings = path.join(home, 'settings')
+  await privateDir(settings)
+  for (const name of ['cli.json', 'mcp.json']) {
+    await seedHistorySetting(path.join(kiroHome(), 'settings', name), path.join(settings, name))
+  }
+  return home
+}
+
 // Kiro CLI V3 reads auth tokens from platform app data regardless of KIRO_HOME, while keeping
-// session records, settings, and logs inside KIRO_HOME. Probing the catalog in a disposable
+// session records, settings, and logs inside KIRO_HOME. Probing the shared catalog in a disposable
 // KIRO_HOME directory avoids leaving empty probe sessions in ~/.kiro/sessions.
-export async function kiroCatalog(cwd: string): Promise<ChatCatalog | null> {
+export async function kiroCatalog(cwd: string, _account?: unknown, isolatedHistory = false): Promise<ChatCatalog | null> {
   const command = await requireKiroCli()
-  const staging = await mkdtemp(path.join(os.tmpdir(), 'antumi-kiro-catalog-'))
+  const staging = isolatedHistory ? await prepareKiroHistory(cwd) : await mkdtemp(path.join(os.tmpdir(), 'antumi-kiro-catalog-'))
   try {
     return await probeChatCatalog(
       new AcpDriver(kiroDialect, 'catalog', { cwd, extraDirs: [], resume: null }, true),
@@ -254,7 +266,7 @@ export async function kiroCatalog(cwd: string): Promise<ChatCatalog | null> {
   } catch {
     return null
   } finally {
-    await rm(staging, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {})
+    if (!isolatedHistory) await rm(staging, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {})
   }
 }
 

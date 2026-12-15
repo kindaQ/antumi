@@ -1,11 +1,12 @@
 import { getLocale, t } from '../i18n'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { AGENT_KINDS, DEFAULT_ACCOUNT, accountUsage, accountsSupported, activeAccount, agentDescriptor, type AccountCredits, type AccountKey, type AgentAccount, type AgentKind, type WorkbuddyPlugin } from '@antumi/protocol'
-import { activateAccount, addAccount, showError, signInLink, useSignInLinkSupported, removeAccount, renameAccount, setAccountAutoSwitch, setAccountCheckin, setAccountCredits, setAccountKey, clearAccountCredits, installWorkbuddyPlugin, uninstallWorkbuddyPlugin, useWorkbuddyPluginsSupported, workbuddyPlugins, beginAccountBrowserSignIn, accountBrowserSignInState, useAccountBrowserSignInSupported, setSettingsOpen, signInAccount, useAccountCreditsSupported, useAccountKeysSupported, useCore } from '../core-store'
+import { AGENT_KINDS, DEFAULT_ACCOUNT, accountAuthState, accountUsage, accountsSupported, activeAccount, agentDescriptor, isAgentKind, type AccountCredits, type AccountKey, type AgentAccount, type AgentKind, type WorkbuddyPlugin } from '@antumi/protocol'
+import { activateAccount, addAccount, showError, signInLink, useSignInLinkSupported, removeAccount, renameAccount, setAccountAutoSwitch, setAccountCheckin, setAccountCheckinEnabled, setAccountCredits, setAccountKey, clearAccountCredits, installWorkbuddyPlugin, uninstallWorkbuddyPlugin, useWorkbuddyPluginsSupported, workbuddyPlugins, beginAccountBrowserSignIn, accountBrowserSignInState, useAccountBrowserSignInEditions, setSettingsOpen, showTerminal, signInAccount, useAccountCheckinStatusSupported, useAccountCreditsSupported, useAccountOwnCheckinSupported, useAccountKeysSupported, useCore } from '../core-store'
 import { accountName, accountsOf } from '../agent-accounts'
 import { filesHere } from '../desktop-bridge'
 import { agentLabel } from '../labels'
 import { SettingsQuotaReadout } from './SettingsQuotaReadout'
+import { AccountCheckinRow } from './AccountCheckin'
 import { accountDetail } from './AccountPicker'
 import { SettingsEmptyState } from './SettingsEmptyState'
 import { FIRST_LOOK_MS, SEARCH_MS, START as POLL_START, WATCH_MS, afterLook, type PollState } from './sign-in-link-poll'
@@ -83,7 +84,7 @@ function CreditsForm({ submit, onCancel }: { submit: (credits: AccountCredits) =
   )
 }
 
-// The browser sign-in as WorkBuddy's own app does it: the page to open (or copy), and the wait until the user has finished there.
+// The browser sign-in as the service's own client does it: the page to open (or copy), and the wait until the user has finished there.
 function BrowserSignIn({ agent, id, onClose }: { agent: AgentKind; id: string; onClose: () => void }) {
   const [url, setUrl] = useState<string | null>(null)
   const [state, setState] = useState<{ state: string; error: string | null }>({ state: 'waiting', error: null })
@@ -115,35 +116,45 @@ function BrowserSignIn({ agent, id, onClose }: { agent: AgentKind; id: string; o
         {state.state === 'done' ? t('AgentAccounts.browserDone') : state.state === 'failed' ? t('AgentAccounts.browserFailed', { value1: state.error ?? '' }) : t('AgentAccounts.browserWaiting')}
       </span>
       <button type="button" className="button ghost" onClick={onClose}>{state.state === 'waiting' ? t('ChatCommandSettings.cancel') : t('AgentAccounts.browserClose')}</button>
-      <p className="settings-row-description">{t('AgentAccounts.browserNote')}</p>
+      {/* An agent that reads credits signs in as its desktop app (WorkBuddy), which its note warns of; any other as its own CLI. */}
+      <p className="settings-row-description">{agentDescriptor(agent).accountCredits ? t('AgentAccounts.browserNote') : t('AgentAccounts.browserNoteCli', { value1: agentLabel(agent) })}</p>
     </div>
   )
 }
 
-function AccountRow({ account, active }: { account: AgentAccount; active: boolean }) {
+function AccountRow({ account, active, checkinEnabled }: { account: AgentAccount; active: boolean; checkinEnabled: boolean }) {
   const [renaming, setRenaming] = useState<string | null>(null)
   const [removing, setRemoving] = useState(false)
   const [rekeying, setRekeying] = useState(false)
   const [givingCredits, setGivingCredits] = useState(false)
   const [browsing, setBrowsing] = useState(false)
-  const browserSupported = useAccountBrowserSignInSupported()
-  // Whether this agent reads credits with a token the user gives, and whether its site has a check-in.
+  const browserEditions = useAccountBrowserSignInEditions(account.agent)
   const credits = agentDescriptor(account.agent).accountCredits
   const creditsSupported = useAccountCreditsSupported()
+  const checkinSupported = useAccountCheckinStatusSupported()
   const takesCredits = Boolean(credits) && creditsSupported && Boolean(account.edition)
   const hasCheckin = takesCredits && (credits?.checkinEditions ?? []).includes(account.edition ?? '')
+  const showsCheckin = hasCheckin && checkinSupported
+  // An account that checks in with its own sign-in (TRAE's), at a site with a check-in, once the user turned its check-in on: the
+  // user's own has the site its sign-in says, none until core has read it (or from an older core).
+  const ownCheckinSupported = useAccountOwnCheckinSupported()
+  const ownCheckin = agentDescriptor(account.agent, getLocale()).accountCheckin
+  const signInCheckin = Boolean(ownCheckin) && ownCheckinSupported && checkinEnabled && account.signedIn && (account.site == null || (ownCheckin?.sites ?? []).includes(account.site))
   const [busy, setBusy] = useState(false)
   const own = account.id === DEFAULT_ACCOUNT
   const keyed = Boolean(account.edition)
+  const authState = accountAuthState(account)
+  const checking = authState === 'checking'
+  const checkFailed = authState === 'failed'
   // A key account signs in again by being given a key.
   // An account of an agent that signs in in the browser signs in there; one that takes only keys is given a key.
-  const inBrowser = keyed && browserSupported && takesCredits
+  const inBrowser = keyed && browserEditions.includes(account.edition ?? '')
   const signIn = () => inBrowser ? setBrowsing(true) : keyed ? setRekeying(true) : void act(() => signInAccount(account.agent, account.id))
   const detail = [accountDetail(account), account.plan].filter(Boolean).join(' · ')
   const trigger = useRef<HTMLButtonElement>(null)
   const [menu, setMenu] = useState<MenuPoint | null>(null)
   const closeMenu = useCallback(() => setMenu(null), [])
-  const act = async (action: () => Promise<void>) => {
+  const act = async (action: () => Promise<unknown>) => {
     setBusy(true)
     try { await action() } finally { setBusy(false) }
   }
@@ -160,13 +171,16 @@ function AccountRow({ account, active }: { account: AgentAccount; active: boolea
           <div className="agent-row-head">
             <span className="settings-row-label">{accountName(account)}</span>
             {active && <span className="agent-row-pill">{t('AgentAccounts.active')}</span>}
-            <span className="environment-pill" data-level={account.signedIn ? 'ok' : 'warning'}>{account.signedIn ? t('InstalledAgentsSettings.signedIn') : t('InstalledAgentsSettings.notSignedIn')}</span>
+            <span className="environment-pill" data-level={authState === 'signed-in' ? 'ok' : checking ? 'muted' : 'warning'}>
+              {t(authState === 'signed-in' ? 'InstalledAgentsSettings.signedIn' : checking ? 'InstalledAgentsSettings.signInChecking' : checkFailed ? 'InstalledAgentsSettings.signInCheckFailed' : 'InstalledAgentsSettings.notSignedIn')}
+            </span>
           </div>
           {detail ? <p className="settings-row-description">{detail}</p> : null}
 
         </div>
         <div className="account-entry-actions">
-          {!account.signedIn ? (own && credits ? null : <button type="button" className="button" disabled={busy} onClick={signIn}>{inBrowser ? t('AgentAccounts.browserSignIn') : keyed ? t('AgentAccounts.changeKey') : t('AgentAccounts.signIn')}</button>)
+          {checking ? null
+            : !account.signedIn ? (own && credits ? null : <button type="button" className="button" disabled={busy} onClick={signIn}>{inBrowser ? t('AgentAccounts.browserSignIn') : keyed ? t('AgentAccounts.changeKey') : t('AgentAccounts.signIn')}</button>)
             : !active && <button type="button" className="button" disabled={busy} onClick={() => void act(() => activateAccount(account.agent, account.id))}>{t('AgentAccounts.makeActive')}</button>}
           <button type="button" className="icon-button" ref={trigger} disabled={busy} aria-label={t('SettingsPage.manageNamedAccount', { name: accountName(account) })} aria-haspopup="menu" aria-expanded={menu !== null} onClick={(event) => {
             const box = event.currentTarget.getBoundingClientRect()
@@ -182,11 +196,13 @@ function AccountRow({ account, active }: { account: AgentAccount; active: boolea
           </ContextMenu>}
         </div>
       </div>
-      <UsageSummary account={account} />
-      {takesCredits && !account.credits && account.signedIn && <span className="settings-quota-note">{t('AgentAccounts.creditsNone')}</span>}
-      {hasCheckin && account.credits && <SettingsRow
+      {takesCredits && !account.credits
+        ? (account.signedIn || showsCheckin) && <span className="settings-quota-note">{t(showsCheckin ? 'AgentAccounts.creditsNoneCheckin' : 'AgentAccounts.creditsNone')}</span>
+        : <UsageSummary account={account} />}
+      {((showsCheckin && account.credits) || signInCheckin) && <AccountCheckinRow key={account.creditsUpdatedAt} account={account} />}
+      {((hasCheckin && account.credits) || signInCheckin) && <SettingsRow
         label={t('AgentAccounts.creditsCheckin')}
-        description={t('AgentAccounts.creditsCheckinHint')}
+        description={signInCheckin && ownCheckin ? ownCheckin.hint : t('AgentAccounts.creditsCheckinHint')}
         control={(labelId) => <Toggle labelId={labelId} checked={Boolean(account.checkin)} disabled={busy} onChange={(on) => void act(() => setAccountCheckin(account.agent, account.id, on))} />}
       />}
       {account.loginNote === 'ended' && <span className="settings-quota-note" role="alert">{t('AgentAccounts.loginEnded')}</span>}
@@ -213,11 +229,33 @@ function AccountRow({ account, active }: { account: AgentAccount; active: boolea
 
 // Adding one signs it in right away: with an API key where the agent takes them, else in the
 // terminal panel, which opens on it.
-// An agent whose service has a sign-in in the browser (WorkBuddy): the account is added by its edition, then signed in there.
-// Nobody is asked for an API key; one can still be added from the menu's key form.
-function AddBrowserAccount({ agent }: { agent: AgentKind }) {
-  const editions = agentDescriptor(agent, getLocale()).accountKeys?.editions ?? []
+// An agent whose service has a sign-in in the browser (WorkBuddy, CodeBuddy): the account is added by its edition, then signed in
+// there. Nobody is asked for an API key; one can still be added from the menu's key form, or here for an edition with no browser
+// sign-in (CodeBuddy's iOA).
+// The switch, off by default, before which nothing reads an agent's sign-ins for its check-in (descriptor accountCheckin).
+function CheckinEnable({ agent, enabled }: { agent: AgentKind; enabled: boolean }) {
+  const own = agentDescriptor(agent, getLocale()).accountCheckin
+  const supported = useAccountOwnCheckinSupported()
+  const [busy, setBusy] = useState(false)
+  if (!own || !supported) return null
+  const change = async (next: boolean) => {
+    setBusy(true)
+    try { await setAccountCheckinEnabled(agent, next) } finally { setBusy(false) }
+  }
+  return <SettingsRow
+    label={own.enable.label}
+    description={own.enable.hint}
+    control={(labelId) => <Toggle labelId={labelId} checked={enabled} disabled={busy} onChange={(next) => void change(next)} />}
+  />
+}
+
+function AddBrowserAccount({ agent, browserEditions }: { agent: AgentKind; browserEditions: readonly string[] }) {
+  const all = agentDescriptor(agent, getLocale()).accountKeys?.editions ?? []
+  const editions = all.filter((each) => browserEditions.includes(each.id))
+  const keysSupported = useAccountKeysSupported()
+  const keyOnly = keysSupported && all.some((each) => !browserEditions.includes(each.id))
   const [adding, setAdding] = useState(false)
+  const [keying, setKeying] = useState(false)
   const [label, setLabel] = useState('')
   const [edition, setEdition] = useState(editions[0]?.id ?? '')
   const [signing, setSigning] = useState<string | null>(null)
@@ -244,7 +282,12 @@ function AddBrowserAccount({ agent }: { agent: AgentKind }) {
           <button type="button" className="button ghost" onClick={() => setAdding(false)}>{t('ChatCommandSettings.cancel')}</button>
           <button type="submit" className="button primary" disabled={busy || !edition}>{t('AgentAccounts.browserSignIn')}</button>
         </form>
-        : <div className="chat-command-actions account-add"><button type="button" className="button" onClick={() => setAdding(true)}>{t('AgentAccounts.add', { value1: agentLabel(agent) })}</button></div>}
+        : keying
+          ? <KeyForm agent={agent} withLabel submit={async (label, key) => (await addAccount(agent, label, key)) !== null} onCancel={() => setKeying(false)} />
+          : <div className="chat-command-actions account-add">
+            <button type="button" className="button" onClick={() => setAdding(true)}>{t('AgentAccounts.add', { value1: agentLabel(agent) })}</button>
+            {keyOnly && <button type="button" className="button ghost" onClick={() => setKeying(true)}>{t('AgentAccounts.addWithKey')}</button>}
+          </div>}
       {signing && <BrowserSignIn agent={agent} id={signing} onClose={() => setSigning(null)} />}
     </div>
   )
@@ -253,9 +296,9 @@ function AddBrowserAccount({ agent }: { agent: AgentKind }) {
 function AddAccount({ agent }: { agent: AgentKind }) {
   const keys = agentDescriptor(agent, getLocale()).accountKeys
   const keysSupported = useAccountKeysSupported()
-  const browserSupported = useAccountBrowserSignInSupported()
+  const browserEditions = useAccountBrowserSignInEditions(agent)
   const [adding, setAdding] = useState(false)
-  if (keys && browserSupported && agentDescriptor(agent).accountCredits) return <AddBrowserAccount agent={agent} />
+  if (keys && browserEditions.length) return <AddBrowserAccount agent={agent} browserEditions={browserEditions} />
   if (keys && keysSupported) {
     return adding
       ? <KeyForm agent={agent} withLabel submit={async (label, key) => (await addAccount(agent, label, key)) !== null} onCancel={() => setAdding(false)} />
@@ -270,7 +313,7 @@ function AddAccount({ agent }: { agent: AgentKind }) {
 // width and not to be clicked, so it is read from what was printed and offered here, to open or to copy (to
 // open in a private window, since the browser's own window signs in the account it already holds). The same
 // on every system: the browser is the system's own, and the copy goes to the system clipboard.
-function SignInLink({ agent, id, onGone }: { agent: AgentKind; id: string; onGone: () => void }) {
+function SignInLink({ agent, id, onGone }: { agent: AgentKind; id: string; onGone?: () => void }) {
   const supported = useSignInLinkSupported()
   const [url, setUrl] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
@@ -286,7 +329,7 @@ function SignInLink({ agent, id, onGone }: { agent: AgentKind; id: string; onGon
       const step = afterLook(state, found)
       state = step.state
       setUrl(state.url)
-      if (step.next === 'stop') { onGone(); return }
+      if (step.next === 'stop') { onGone?.(); return }
       timer = setTimeout(() => void look(), step.next === 'wait-long' ? WATCH_MS : SEARCH_MS)
     }
     return () => { stopped = true; clearTimeout(timer) }
@@ -300,6 +343,51 @@ function SignInLink({ agent, id, onGone }: { agent: AgentKind; id: string; onGon
         {copied ? t('AgentAccounts.signInLinkCopied') : t('AgentAccounts.copySignInLink')}
       </button>
     </div>
+  )
+}
+
+function NativeAccount({ agent, signedIn }: { agent: AgentKind; signedIn: boolean | null }) {
+  const [starting, setStarting] = useState(false)
+  const [terminalId, setTerminalId] = useState<string | null>(null)
+  const terminal = useCore((s) => s.terminals.find((each) => each.id === terminalId))
+  const signingIn = terminal && !terminal.exited
+  const login = async () => {
+    setStarting(true)
+    try {
+      const started = await signInAccount(agent, DEFAULT_ACCOUNT)
+      if (started) setTerminalId(started.id)
+    } finally {
+      setStarting(false)
+    }
+  }
+  return (
+    <section className="account-agent-group" aria-label={agentLabel(agent)}>
+      <header className="account-agent-heading">
+        <h3><AgentIcon agent={agent} />{agentLabel(agent)}</h3>
+      </header>
+      <div className="settings-card">
+        <article className="account-entry">
+          <div className="account-entry-main">
+            <div className="agent-row-head">
+              <span className="settings-row-label">{t('AgentAccounts.own')}</span>
+              <span className="environment-pill" data-level={signedIn ? 'ok' : 'warning'} aria-live="polite">
+                {t(signedIn === null ? 'InstalledAgentsSettings.signInUnknown' : signedIn ? 'InstalledAgentsSettings.signedIn' : 'InstalledAgentsSettings.notSignedIn')}
+              </span>
+            </div>
+            <div className="account-entry-actions">
+              {signingIn && <button type="button" className="button ghost" onClick={() => showTerminal(terminal.id)}>{t('AgentAccounts.signInTerminal')}</button>}
+              {signedIn !== true && !signingIn && <button type="button" className="button" disabled={starting} onClick={() => void login()}>
+                {t(starting ? 'AgentAccounts.startingSignIn' : 'AgentAccounts.signIn')}
+              </button>}
+            </div>
+          </div>
+          {signingIn && <>
+            <p className="settings-note" role="status">{t('AgentAccounts.signInHint')}</p>
+            <SignInLink agent={agent} id={DEFAULT_ACCOUNT} />
+          </>}
+        </article>
+      </div>
+    </section>
   )
 }
 
@@ -441,36 +529,40 @@ export function AgentAccountSettings() {
   const agents = AGENT_KINDS.filter((agent) => accountsSupported(agent)
     && environment.checks.some((check) => check.tool === agent && check.status !== 'missing')
     && accounts.accounts.some((account) => account.agent === agent))
+  const nativeAccounts = environment.checks.flatMap((check) => check.nativeAccountLogin && check.status === 'ok' && isAgentKind(check.tool) ? [{ agent: check.tool, signedIn: check.signedIn }] : [])
   // Where accounts sign in, which on a machine this one has no path to (a server) is not this
   // computer: said before there are any too.
   const serverNote = !filesHere() ? <p className="settings-note">{t('AgentAccounts.onServer')}</p> : null
-  if (!agents.length) return <>{serverNote}<SettingsEmptyState icon={<PersonIcon />} title={t('SettingsPage.noAccountAgents')} actions={<button type="button" className="button" onClick={() => setSettingsOpen(true, 'agents')}>{t('SettingsPage.viewAgents')}</button>}>{t('SettingsPage.noAccountAgentsHint')}</SettingsEmptyState></>
+  if (!agents.length && !nativeAccounts.length) return <>{serverNote}<SettingsEmptyState icon={<PersonIcon />} title={t('SettingsPage.noAccountAgents')} actions={<button type="button" className="button" onClick={() => setSettingsOpen(true, 'agents')}>{t('SettingsPage.viewAgents')}</button>}>{t('SettingsPage.noAccountAgentsHint')}</SettingsEmptyState></>
   return (
     <div className="account-settings">
       {serverNote}
-      <SettingsGroup>
+      {agents.length > 0 && <SettingsGroup>
         <SettingsRow
           label={t('AgentAccounts.autoSwitch')}
           description={t('AgentAccounts.autoSwitchDescription')}
           control={(labelId) => <Toggle labelId={labelId} checked={accounts.autoSwitch} onChange={(next) => void setAccountAutoSwitch(next)} />}
         />
-      </SettingsGroup>
+      </SettingsGroup>}
       {agents.map((agent) => {
         const own = accountsOf(accounts, agent)
         const active = activeAccount(accounts, agent)
+        const checkinEnabled = accounts.checkinAgents?.includes(agent) ?? false
         return <section key={agent} className="account-agent-group" aria-label={agentLabel(agent)}>
           <header className="account-agent-heading">
             <h3><AgentIcon agent={agent} />{agentLabel(agent)}<span>{t('SettingsPage.accountCount', { count: own.length })}</span></h3>
             <AddAccount agent={agent} />
           </header>
           <div className="settings-card">
-            {own.length ? own.sort((a, b) => Number(b.id === active) - Number(a.id === active)).map((account) => <AccountRow key={account.id} account={account} active={active === account.id} />)
+            <CheckinEnable agent={agent} enabled={checkinEnabled} />
+            {own.length ? own.sort((a, b) => Number(b.id === active) - Number(a.id === active)).map((account) => <AccountRow key={account.id} account={account} active={active === account.id} checkinEnabled={checkinEnabled} />)
               : <p className="settings-quota-note account-empty">{t('SettingsPage.accountEmptyHint')}</p>}
           </div>
         </section>
       })}
+      {nativeAccounts.map(({ agent, signedIn }) => <NativeAccount key={agent} agent={agent} signedIn={signedIn} />)}
       {agents.some((agent) => agentDescriptor(agent).accountPlugins) && <WorkbuddyPluginsPanel />}
-      <details className="settings-disclosure"><summary>{t('SettingsPage.accountSwitchingHelp')}</summary><p>{t('AgentAccounts.intro')}</p></details>
+      {agents.length > 0 && <details className="settings-disclosure"><summary>{t('SettingsPage.accountSwitchingHelp')}</summary><p>{t('AgentAccounts.intro')}</p></details>}
     </div>
   )
 }

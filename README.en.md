@@ -4,7 +4,7 @@
 
 ### Turn your coding agents into bots that stay on call for you.
 
-Give Claude Code or Codex a name, a job, a memory and permissions, and it becomes an agent that works on its own:<br>it has a home conversation, takes bugs and tasks, patrols on a schedule, answers colleagues in team chat, and gathers what needs your sign-off in one place.<br>It runs on the CLIs and sign-ins you already have; any of twenty agents can be the engine.
+Give Claude Code or Codex a name, a job, a memory and permissions, and it becomes an agent that works on its own:<br>it has a home conversation, takes bugs and tasks, patrols on a schedule, answers colleagues in team chat, and gathers what needs your sign-off in one place.<br>It runs on the CLIs and sign-ins you already have; any of twenty-three agents can be the engine.
 
 [![Release](https://img.shields.io/github/v/release/flyhero/antumi?include_prereleases&label=release&color=blue)](https://github.com/flyhero/antumi/releases)
 [![Downloads](https://img.shields.io/github/downloads/flyhero/antumi/total?color=blue)](https://github.com/flyhero/antumi/releases)
@@ -39,7 +39,10 @@ Give Claude Code or Codex a name, a job, a memory and permissions, and it become
   <a href="#supported-agents" title="MiniMax Code"><img src="docs/assets/agents/mcode.svg" alt="MiniMax Code" width="32" height="32" /></a>&nbsp;&nbsp;
   <a href="#supported-agents" title="Qoder (Global)"><img src="docs/assets/agents/qoder.svg" alt="Qoder (Global)" width="32" height="32" /></a>&nbsp;&nbsp;
   <a href="#supported-agents" title="Qoder CN"><img src="docs/assets/agents/qodercn.svg" alt="Qoder CN" width="32" height="32" /></a>&nbsp;&nbsp;
-  <a href="#supported-agents" title="Kiro CLI"><img src="docs/assets/agents/kiro.svg" alt="Kiro CLI" width="32" height="32" /></a>
+  <a href="#supported-agents" title="Kiro CLI"><img src="docs/assets/agents/kiro.svg" alt="Kiro CLI" width="32" height="32" /></a>&nbsp;&nbsp;
+  <a href="#supported-agents" title="Doubao"><img src="packages/desktop/src/renderer/src/assets/doubao.png" alt="Doubao" width="32" height="32" /></a>&nbsp;&nbsp;
+  <a href="#supported-agents" title="SenseTime Raccoon"><img src="packages/desktop/src/renderer/src/assets/raccoon.png" alt="SenseTime Raccoon" width="32" height="32" /></a>
+  <a href="#supported-agents" title="OpenClaw"><img src="docs/assets/agents/openclaw.svg" alt="OpenClaw" width="32" height="32" /></a>
 </p>
 
 <img src="docs/assets/showcase.png" alt="Antumi on the desktop, the same conversation carried on from a phone, and colleagues asking an agent in Slack, Feishu and DingTalk" />
@@ -73,7 +76,7 @@ Each agent also gets a small mascot avatar that moves while it works, waits on y
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/overview-en-dark.svg" />
-  <img src="docs/assets/readme/overview-en-light.svg" alt="How work flows: tasks and bugs, questions in team chat, what you ask for in an agent's home conversation or from your phone or WeChat, and routines and the daily patrol come in; your agent takes them with its instructions, memory and permissions, taking on new items, answering in team chat, working in a worktree per task that it can hand to another agent, and running on time while switching accounts when quota runs out; the work goes to the twenty agents you already have, on their own sign-ins; progress is written back to the issue, answers land under the message in chat, approvals and reviews wait in Overview with a notification, and patrol findings become to-dos" width="100%" />
+  <img src="docs/assets/readme/overview-en-light.svg" alt="How work flows: tasks and bugs, questions in team chat, what you ask for in an agent's home conversation or from your phone or WeChat, and routines and the daily patrol come in; your agent takes them with its instructions, memory and permissions, taking on new items, answering in team chat, working in a worktree per task that it can hand to another agent, and running on time while switching accounts when quota runs out; the work goes to the twenty-three agents you already have, on their own sign-ins; progress is written back to the issue, answers land under the message in chat, approvals and reviews wait in Overview with a notification, and patrol findings become to-dos" width="100%" />
 </picture>
 
 The four things below are used most, whether you give them to an agent you saved or straight to a CLI; click an image to see it full size. The rest is under [Also included](#also-included), and setup steps are in the [user guide](docs/GETTING-STARTED.en.md).
@@ -202,13 +205,13 @@ Install and sign in to at least one agent CLI first. On first launch, Antumi che
 
 Next, let the agent stay on call: [what an agent can be set to do](docs/ARCHITECTURE.md#智能体与委派) (Chinese) · [connect an issue source](docs/GETTING-STARTED.en.md#task-sources) · [connect a chat platform](docs/GETTING-STARTED.en.md#let-colleagues-ask-on-slack-feishu-or-dingtalk) · [WeChat remote](docs/MOBILE.md#个人微信远程) (Chinese).
 
-Other setup: [add accounts](docs/GETTING-STARTED.en.md#multiple-accounts) · [connect your phone](docs/GETTING-STARTED.en.md#on-your-phone) · [use a coding plan or custom endpoint](docs/GETTING-STARTED.en.md#model-providers). In the app it is also under Help → User guide.
+Other setup: [add accounts](docs/GETTING-STARTED.en.md#multiple-accounts) · [connect your phone](docs/GETTING-STARTED.en.md#on-your-phone) · [use a coding plan or custom endpoint](docs/GETTING-STARTED.en.md#model-providers) · [connect OpenClaw](docs/OPENCLAW.md) (Chinese). In the app it is also under Help → User guide.
 
 Routines, scheduled sends, automation and chat-platform answers only run while the computer is awake; the coffee cup in the status bar keeps it awake.
 
 ## Supported agents
 
-Twenty: Claude Code, Codex, Cursor, OpenCode, Pi, DeepSeek Harness, Antigravity, ZCode, Kimi Code, Gemini CLI, CodeBuddy, CodeArts, TRAE CLI, omp, Hermes Agent, WorkBuddy, MiniMax Code, Qoder (Global), Qoder CN and Kiro CLI. Use whichever you have installed; any of them can be an agent's engine, hand off to another, and be delegated to with `@`.
+Twenty-three: Claude Code, Codex, Cursor, OpenCode, Pi, DeepSeek Harness, Antigravity, ZCode, Kimi Code, Gemini CLI, CodeBuddy, CodeArts, TRAE CLI, omp, Hermes Agent, WorkBuddy, MiniMax Code, Qoder (Global), Qoder CN, Kiro CLI, Doubao, SenseTime Raccoon and OpenClaw. Use whichever you have installed; any of them can be an agent's engine, hand off to another, and be delegated to with `@`.
 
 <details>
 <summary><b>Each agent's permission modes and what it supports</b></summary>
@@ -235,6 +238,9 @@ Twenty: Claude Code, Codex, Cursor, OpenCode, Pi, DeepSeek Harness, Antigravity,
 | [**Qoder (Global)**](docs/QODER.md) | Default · Accept Edits · Auto | — | — | ✓ | ✓ |
 | [**Qoder CN**](docs/QODER.md) | Default · Accept Edits · Auto | — | — | ✓ | ✓ |
 | [**Kiro CLI**](docs/KIRO.md) (3.0+) | Supervised · Autopilot | — | ✓ | ✓ | — |
+| **Doubao** | Always ask · Ask when risky · Allow all | — | — | — | — |
+| **SenseTime Raccoon** | Default · Any files · Full access | — | — | — | — |
+| [**OpenClaw**](docs/OPENCLAW.md) | Gateway default | — | — | — | — |
 
 - An agent marked — for read-only delegation can only be delegated work that may change code.
 - In conversations you run yourself, Allow everything is never selected by default. Unattended runs such as routines and scheduled sends always allow everything: they ask nothing, so a run can finish on its own.
@@ -360,6 +366,11 @@ ANTUMI_HOME=~/.antumi-demo pnpm dev
 ## Sponsor
 
 Antumi is free and open source. If it helps you, consider sponsoring it. Sponsorship goes to Antumi's ongoing development, including relay services, plus development and certificates on every platform.
+
+### Thanks to our sponsors
+
+- **Financial support** — [聚天地之灵气](https://github.com/dashangxue), [侯明汕](https://aircompressor.work), 云, 深山鹧鸪, 铭川Milo, 小纽扣, and [Bone](https://github.com/Bone111)
+- **Relay service support** — [urzeye](https://github.com/urzeye)
 
 <table>
   <tr>

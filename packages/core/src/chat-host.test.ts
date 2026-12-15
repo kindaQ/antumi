@@ -133,6 +133,30 @@ describe('ChatHost', () => {
     expect(host.items(STAGE).filter((item) => item.kind === 'user')).toHaveLength(2)
   })
 
+  it('closes expired Pi dialogs without waiting for another agent frame and replays the closure', async () => {
+    const stage: ChatStage = { ...STAGE, agent: 'pi' }
+    const host = new ChatHost(daemon, root, attachments, recordingSink().sink)
+    daemon.deliver = (event) => {
+      if (event.event === 'data') host.handleData(event.sessionId, event.offset, event.data)
+    }
+    const { sessionId } = await daemon.request('spawnPipe', { command: 'pi', args: [], cwd: '/work/repo', env: {} })
+    try {
+      await host.open(stage, sessionId, 0, false)
+      daemon.emit(sessionId, { type: 'extension_ui_request', id: 'ui', method: 'confirm', title: 'Continue?', timeout: 25 })
+      const request = host.request(stage.conversationId)
+      expect(request).toMatchObject({ requestId: 'pi-ui:ui' })
+      const approval = (chat: ChatHost) => chat.items(stage).find((item) => item.kind === 'approval')
+      await vi.waitFor(() => expect(approval(host)?.resolution).toBe('cancelled'))
+      expect(host.request(stage.conversationId)).toBeNull()
+      await expect(host.respond(stage.conversationId, 'pi-ui:ui', { decision: 'allow' })).rejects.toMatchObject({ reason: 'chat-request-gone' })
+      expect(daemon.written(sessionId)).not.toContainEqual(expect.objectContaining({ type: 'extension_ui_response' }))
+      const replayed = new ChatHost(daemon, root, attachments, recordingSink().sink)
+      expect(approval(replayed)?.resolution).toBe('cancelled')
+    } finally {
+      host.forget(sessionId, stage.stageId)
+    }
+  })
+
   it('picks a stage up after a restart without reading or sending anything twice', async () => {
     const first = recordingSink()
     const { host, sessionId } = await started(first.sink)
@@ -1088,5 +1112,29 @@ describe('ChatHost', () => {
     const { sessionId } = await daemon.request('spawnPipe', { command: 'claude', args: [], cwd: '/work/repo', env: {} })
     await host.open(STAGE, sessionId, 0, true)
     expect(wire.stages(STAGE.conversationId)).toEqual([])
+  })
+
+  it('preserves a null exit code when an intentional stop lands before attach finishes', async () => {
+    const host = new ChatHost(daemon, root, attachments, recordingSink().sink)
+    const { sessionId } = await daemon.request('spawnPipe', { command: 'claude', args: [], cwd: '/work/repo', env: {} })
+    const request = daemon.request
+    let releaseAttach!: () => void
+    const heldAttach = new Promise<void>((resolve) => { releaseAttach = resolve })
+    vi.spyOn(daemon, 'request').mockImplementation(async (method, params) => {
+      if (method === 'attach') await heldAttach
+      return request(method, params)
+    })
+
+    const session = daemon.sessions.get(sessionId)!
+    session.output = `${JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: 'antumi-init', response: { models: [] } } })}\n`
+    session.stderr = '[claude-code:unrecognized_model] {"model":"glm-5.3[1m]","query_source":"sdk"}\n'
+
+    const opening = host.open(STAGE, sessionId, 0, false)
+    host.handleExit(sessionId, null)
+    releaseAttach()
+    await opening
+
+    expect(ChatLog.of(root, STAGE.conversationId, STAGE.stageId).read().records.at(-1)).toMatchObject({ dir: 'exit', code: null })
+    expect(host.items(STAGE).filter((item) => item.kind === 'notice' && item.level === 'warning')).toEqual([])
   })
 })

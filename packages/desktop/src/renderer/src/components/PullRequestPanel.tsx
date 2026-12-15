@@ -165,6 +165,7 @@ function MergeRow({ task, link }: { task: Task; link: PullRequestLink }) {
   const status = link.status
   const methods = mergeMethodsFor(link.repo.host)
   if (!status) return null
+  if (methods.length === 0) return <div className="pr-merge-row"><button type="button" className="button" onClick={() => openPullRequest(link)}>{t('PullRequest.mergeOnCnb')}</button></div>
   const reason = status.mergeable === 'conflicting' ? t('PullRequest.mergeable.conflicting', { base: link.base })
     : checksSummary(status) === 'failure' ? t('PullRequest.checks.failure')
     : status.reviews.some((review) => review.state === 'changes_requested') ? t('PullRequest.review.changesRequested')

@@ -3,7 +3,7 @@ import path from 'node:path'
 import { RESERVED_MCP_SERVER_NAME } from '@antumi/protocol'
 import type { AgentAdapter } from '../agent-adapter'
 import { AcpDriver } from '../acp/acp-driver'
-import { detectKiroCli, kiroCatalog, kiroHome, kiroInstallation, kiroSignedIn, requireKiroCli } from './kiro-cli'
+import { detectKiroCli, kiroCatalog, kiroHome, kiroInstallation, kiroSignedIn, prepareKiroHistory, requireKiroCli } from './kiro-cli'
 import { createKiroDialect, kiroDialect } from './kiro-dialect'
 import { kiroTranscripts } from './kiro-transcripts'
 
@@ -47,14 +47,18 @@ export const kiro: AgentAdapter = {
   startTimeoutMs: 60_000,
   mcpApproval: 'antumi',
   transcripts: kiroTranscripts(),
-  catalog: (cwd) => kiroCatalog(cwd),
+  catalog: kiroCatalog,
   detect: (pathEnv, platform) => detectKiroCli(pathEnv, platform),
+  detectChecksDefaultSignIn: true,
   signedIn: () => kiroSignedIn(),
   installation: (platform) => kiroInstallation(platform),
   installWithoutApplication: true,
   launch: {
     mcp: (server) => server,
-    prepare: async () => ({ command: await requireKiroCli() }),
+    prepare: async (stage, _mcp, launch) => {
+      const command = await requireKiroCli()
+      return { command, ...(launch.isolatedHistory ? { env: { KIRO_HOME: await prepareKiroHistory(stage.sessionsRoot) } } : {}) }
+    },
     ready: async () => {}
   },
   turns: { serialized: true, stopAfterCancel: { cancelGraceMs: 3000, termGraceMs: 2000 }, retryByRestart: true, denialAsMessage: true },

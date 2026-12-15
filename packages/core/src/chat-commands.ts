@@ -30,7 +30,9 @@ export class ChatCommandStore {
     return this.db.prepare(SELECT).all().map((row) => SavedChatCommand.parse(row))
   }
 
-  save(fields: Fields & { id?: string }): SavedChatCommand {
+  // createWithId: an import keeps the id it came with; one that is not here yet is created under
+  // it. A normal edit names an id that must still be there.
+  save(fields: Fields & { id?: string }, options: { createWithId?: boolean } = {}): SavedChatCommand {
     const { id, name, description, prompt, projectPath } = fields
     if (this.taken(name, projectPath, id)) {
       throw new Rejection('chat_command_taken', projectPath ? `这个项目已经有 /${name} 了` : `已经有 /${name} 了`)
@@ -39,7 +41,13 @@ export class ChatCommandStore {
       const changed = this.db
         .prepare('UPDATE chat_commands SET name = ?, description = ?, prompt = ?, project_path = ? WHERE id = ?')
         .run(name, description, prompt, projectPath, id).changes
-      if (changed === 0) throw new Rejection('chat_command_not_found', '这条命令已经被删除了')
+      if (changed === 0) {
+        if (!options.createWithId) throw new Rejection('chat_command_not_found', '这条命令已经被删除了')
+        if (this.count() >= MAX_CHAT_COMMANDS) throw new Rejection('chat_commands_full', `最多保存 ${MAX_CHAT_COMMANDS} 条命令`)
+        this.db
+          .prepare('INSERT INTO chat_commands (id, name, description, prompt, project_path, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+          .run(id, name, description, prompt, projectPath, this.now())
+      }
       this.changed()
       return this.get(id)
     }

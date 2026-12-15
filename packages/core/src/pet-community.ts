@@ -125,12 +125,12 @@ export class PetCommunity {
   private async cachedImage(
     url: string, signal: AbortSignal, cache: keyof typeof IMAGE_CACHE_LIMITS,
     layout: (width: number, height: number) => CodexPetGrid, progress?: (received: number, total: number) => void
-  ): Promise<{ data: Buffer; width: number; height: number; grid: CodexPetGrid }> {
+  ): Promise<{ data: Buffer; width: number; height: number; mimeType: 'image/webp' | 'image/png'; grid: CodexPetGrid }> {
     allowedUrl(url)
     const folder = path.join(this.directory, cache), file = path.join(folder, `${petDigest(Buffer.from(url))}.webp`)
     const validate = (data: Buffer) => {
-      const { width, height } = validateCodexImage(data)
-      return { data, width, height, grid: layout(width, height) }
+      const { width, height, format } = validateCodexImage(data)
+      return { data, width, height, mimeType: (format === 'png' ? 'image/png' : 'image/webp') as 'image/webp' | 'image/png', grid: layout(width, height) }
     }
     try {
       const info = await stat(file)
@@ -159,10 +159,10 @@ export class PetCommunity {
     const signal = AbortSignal.timeout(PETDEX_DOWNLOAD_LIMIT_MS)
     const url = thumbnail ? communityThumbnailUrl(params.slug) : params.spritesheetUrl ?? (await this.installInfo(params.slug, signal)).spritesheetUrl
     if (!url) throw new Rejection('pet-missing-files')
-    const { data, width, height, grid } = await this.cachedImage(url, signal, thumbnail ? 'thumbnails' : 'previews', (width, height) => (
+    const { data, width, height, mimeType, grid } = await this.cachedImage(url, signal, thumbnail ? 'thumbnails' : 'previews', (width, height) => (
       thumbnail ? resolveCodexThumbnailLayout(width, height, params.spriteVersion) : resolveCodexLayout(width, height, { spriteVersionNumber: params.spriteVersion })
     ))
-    return { slug: params.slug, mimeType: 'image/webp', data: data.toString('base64'), width, height, ...grid }
+    return { slug: params.slug, mimeType, data: data.toString('base64'), width, height, ...grid }
   }
 
   async fetchPreview(params: CommunityPreviewParams): Promise<PetCommunityPreviewResult> {

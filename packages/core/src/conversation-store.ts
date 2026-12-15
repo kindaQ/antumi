@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
-import { AgentKind, AgentProfile, ChatContextUse, Conversation, ConversationChannel, ConversationMessage, ConversationStage, ProviderRoute, TaskSource } from '@antumi/protocol'
+import { AgentKind, AgentProfile, ChatContextUse, ChatServiceTierId, Conversation, ConversationChannel, ConversationMessage, ConversationStage, ProviderRoute, TaskSource } from '@antumi/protocol'
 import { isSqliteBusy } from './sqlite-busy'
 
 const lastEnded = (column: string) => `(SELECT ${column} FROM conversation_stages
@@ -27,13 +27,14 @@ const SELECT = `SELECT id, title, title_locked AS titleLocked, agent, workspace_
 const STAGE_SELECT = `SELECT id, conversation_id AS conversationId, agent, provider_session_id AS providerSessionId,
   session_id AS sessionId, received_sequence AS receivedSequence, started_at AS startedAt,
   ended_at AS endedAt, exit_code AS exitCode, plan_only AS planOnly, provider_route AS route, account, backend,
-  workspace_path AS workspacePath, rewound_at AS rewoundAt, launch_pending_at AS launchPendingAt FROM conversation_stages`
+  workspace_path AS workspacePath, rewound_at AS rewoundAt, launch_pending_at AS launchPendingAt,
+  isolated_history AS isolatedHistory FROM conversation_stages`
 const MESSAGE_SELECT = `SELECT sequence, conversation_id AS conversationId, stage_id AS stageId,
   role, agent, text, event_key AS eventKey, complete, created_at AS createdAt FROM conversation_messages`
 
-// A model and effort name one agent's catalog, and an account one agent's accounts, so each agent
-// keeps its own; the permission mode and the bypass allowance are the conversation's.
-const AgentChoice = z.object({ model: z.string().optional(), effort: z.string().optional(), account: z.string().optional() })
+// A model, effort and speed tier name one agent's catalog, and an account one agent's accounts, so
+// each agent keeps its own; the permission mode and the bypass allowance are the conversation's.
+const AgentChoice = z.object({ model: z.string().optional(), effort: z.string().optional(), serviceTier: ChatServiceTierId.optional(), account: z.string().optional() })
 const ChatOptions = z.object({
   permissionMode: z.string().optional(),
   providerExplicit: z.boolean().optional(),
@@ -84,7 +85,8 @@ const UNREADABLE_ROUTE: ProviderRoute = { providerId: 'unreadable', name: '', wi
 
 function stage(row: Record<string, unknown>): ConversationStage {
   const route = row.route == null ? null : parsedJson(row.route, ProviderRoute) ?? UNREADABLE_ROUTE
-  return ConversationStage.parse({ ...row, planOnly: Boolean(row.planOnly), route })
+  const { isolatedHistory, ...record } = row
+  return ConversationStage.parse({ ...record, planOnly: Boolean(row.planOnly), ...(isolatedHistory ? { isolatedHistory: true } : {}), route })
 }
 function message(row: Record<string, unknown>): ConversationMessage {
   return ConversationMessage.parse({ ...row, complete: Boolean(row.complete) })
@@ -94,6 +96,11 @@ export class ConversationStore {
   private readonly db: DatabaseSync
   private readonly pendingChatOffsets = new Map<string, number>()
   private chatOffsetRetry: NodeJS.Timeout | null = null
+  // Writes whose turn met another node's lock on a shared home; kept in arrival order.
+  private readonly pendingChatOptions = new Map<string, ChatOptions[]>()
+  private chatOptionsRetry: NodeJS.Timeout | null = null
+  private readonly pendingStageContexts = new Map<string, string>()
+  private stageContextRetry: NodeJS.Timeout | null = null
 
   constructor(file: string, private readonly now: () => number = Date.now) {
     this.db = new DatabaseSync(file)
@@ -102,6 +109,8 @@ export class ConversationStore {
 
   close(): void {
     if (this.chatOffsetRetry) clearTimeout(this.chatOffsetRetry)
+    if (this.chatOptionsRetry) clearTimeout(this.chatOptionsRetry)
+    if (this.stageContextRetry) clearTimeout(this.stageContextRetry)
     this.db.close()
   }
 
@@ -331,6 +340,13 @@ export class ConversationStore {
   }
 
   chatOptions(id: string): ChatOptions {
+    const stored = this.storedChatOptions(id)
+    // A write waiting for a lock is already the answer callers should see.
+    const queued = this.pendingChatOptions.get(id)
+    return queued ? queued.reduce((merged, patch) => ({ ...merged, ...patch }), stored) : stored
+  }
+
+  private storedChatOptions(id: string): ChatOptions {
     const row = this.db.prepare('SELECT chat_options FROM conversations WHERE id = ?').get(id)
     try {
       return ChatOptions.parse(JSON.parse(String(row?.chat_options ?? '{}')))
@@ -339,8 +355,63 @@ export class ConversationStore {
     }
   }
 
+  // Told of a conversation whose permission mode, or leave to bypass, changed, whichever way it
+  // did: the user, a phone, the agent itself. Members on their caller's mode follow it.
+  private modeChanged: (id: string) => void = () => {}
+  onModeChange(listener: (id: string) => void): void { this.modeChanged = listener }
+
   setChatOptions(id: string, patch: ChatOptions): void {
-    this.db.prepare('UPDATE conversations SET chat_options = ? WHERE id = ?').run(JSON.stringify({ ...this.chatOptions(id), ...patch }), id)
+    const queued = this.pendingChatOptions.get(id)
+    if (queued) {
+      queued.push(patch)
+      return
+    }
+    try {
+      if (this.writeChatOptions(id, patch)) this.modeChanged(id)
+    } catch (error) {
+      if (!isSqliteBusy(error)) throw error
+      this.pendingChatOptions.set(id, [patch])
+      if (!this.chatOptionsRetry) this.retryChatOptions()
+    }
+  }
+
+  // Whether the conversation's mode changed, so the caller announces it only after the write lands.
+  private writeChatOptions(id: string, patch: ChatOptions): boolean {
+    const before = this.storedChatOptions(id)
+    this.db.prepare('UPDATE conversations SET chat_options = ? WHERE id = ?')
+      .run(JSON.stringify({ ...before, ...patch }), id)
+    return (patch.permissionMode !== undefined && patch.permissionMode !== before.permissionMode)
+      || (patch.allowBypass !== undefined && patch.allowBypass !== (before.allowBypass ?? false))
+  }
+
+  private retryChatOptions(): void {
+    this.chatOptionsRetry = setTimeout(() => {
+      this.chatOptionsRetry = null
+      for (const [id, patches] of this.pendingChatOptions) {
+        let busy = false
+        for (const patch of patches) {
+          let changed = false
+          try {
+            changed = this.writeChatOptions(id, patch)
+          } catch (error) {
+            if (isSqliteBusy(error)) {
+              busy = true
+              break
+            }
+            console.error('[antumi-core] saving chat options failed:', error)
+          }
+          // A listener must not take the rest of this conversation's changes with it.
+          if (changed) {
+            try { this.modeChanged(id) } catch (error) { console.error('[antumi-core] announcing chat options failed:', error) }
+          }
+        }
+        if (busy) {
+          this.retryChatOptions()
+          break
+        }
+        this.pendingChatOptions.delete(id)
+      }
+    }, 1000).unref()
   }
 
   touch(id: string): Conversation {
@@ -372,9 +443,15 @@ export class ConversationStore {
     return row ? stage(row) : null
   }
 
+  // The conversation's newest stage, whichever agent ran it.
+  lastStage(id: string): ConversationStage | null {
+    const row = this.db.prepare(`${STAGE_SELECT} WHERE conversation_id = ? ORDER BY rowid DESC LIMIT 1`).get(id)
+    return row ? stage(row) : null
+  }
+
   // The agent's newest chat stage in any conversation on its own account.
-  latestChatStage(agent: AgentKind): ConversationStage | null {
-    const row = this.db.prepare(`${STAGE_SELECT} WHERE agent = ? AND provider_route IS NULL ORDER BY started_at DESC, rowid DESC LIMIT 1`).get(agent)
+  latestChatStage(agent: AgentKind, isolatedHistory = false): ConversationStage | null {
+    const row = this.db.prepare(`${STAGE_SELECT} WHERE agent = ? AND provider_route IS NULL AND isolated_history = ? ORDER BY started_at DESC, rowid DESC LIMIT 1`).get(agent, Number(isolatedHistory))
     return row ? stage(row) : null
   }
 
@@ -388,10 +465,10 @@ export class ConversationStore {
     return row ? stage(row) : null
   }
 
-  startStage(conversationId: string, agent: AgentKind, providerSessionId: string | null, receivedSequence: number, id: string = randomUUID(), planOnly = false, route: ProviderRoute | null = null, account: string | null = null, backend: string | null = null, workspacePath: string | null = null): ConversationStage {
+  startStage(conversationId: string, agent: AgentKind, providerSessionId: string | null, receivedSequence: number, id: string = randomUUID(), planOnly = false, route: ProviderRoute | null = null, account: string | null = null, backend: string | null = null, workspacePath: string | null = null, isolatedHistory = false): ConversationStage {
     this.db.prepare(`INSERT INTO conversation_stages
-      (id, conversation_id, agent, provider_session_id, received_sequence, started_at, plan_only, provider_route, account, backend, workspace_path)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, conversationId, agent, providerSessionId, receivedSequence, this.now(), Number(planOnly), route ? JSON.stringify(route) : null, account, backend, workspacePath)
+      (id, conversation_id, agent, provider_session_id, received_sequence, started_at, plan_only, provider_route, account, backend, workspace_path, isolated_history)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, conversationId, agent, providerSessionId, receivedSequence, this.now(), Number(planOnly), route ? JSON.stringify(route) : null, account, backend, workspacePath, Number(isolatedHistory))
     return this.stage(id)!
   }
 
@@ -438,8 +515,38 @@ export class ConversationStore {
 
   setStageContext(id: string, context: ChatContextUse | null): boolean {
     const value = JSON.stringify(context)
-    return this.db.prepare('UPDATE conversation_stages SET context_usage = ? WHERE id = ? AND context_usage IS NOT ?')
-      .run(value, id, value).changes > 0
+    try {
+      const changed = this.db.prepare('UPDATE conversation_stages SET context_usage = ? WHERE id = ? AND context_usage IS NOT ?')
+        .run(value, id, value).changes > 0
+      // This newer value has landed, so a queued older one must not overwrite it later.
+      this.pendingStageContexts.delete(id)
+      return changed
+    } catch (error) {
+      if (!isSqliteBusy(error)) throw error
+      this.pendingStageContexts.set(id, value)
+      if (!this.stageContextRetry) this.retryStageContexts()
+      // It will be saved; the caller only uses this to decide whether to announce a change.
+      return true
+    }
+  }
+
+  private retryStageContexts(): void {
+    this.stageContextRetry = setTimeout(() => {
+      this.stageContextRetry = null
+      for (const [id, value] of this.pendingStageContexts) {
+        try {
+          this.db.prepare('UPDATE conversation_stages SET context_usage = ? WHERE id = ? AND context_usage IS NOT ?')
+            .run(value, id, value)
+        } catch (error) {
+          if (isSqliteBusy(error)) {
+            this.retryStageContexts()
+            break
+          }
+          console.error('[antumi-core] saving chat context failed:', error)
+        }
+        this.pendingStageContexts.delete(id)
+      }
+    }, 1000).unref()
   }
 
   // SQL NULL has not been rebuilt yet; JSON null has been read and has no reported usage.
@@ -588,9 +695,9 @@ export class ConversationStore {
       .all().map((row) => `${String(row.agent)}:${String(row.id)}`))
   }
 
-  // The agent sessions stages of one account ran: what is that account's own, wherever its files are kept.
+  // The account’s shared sessions, for adapters that move them when updating the account home.
   accountSessions(agent: string, account: string): string[] {
-    return this.db.prepare('SELECT DISTINCT provider_session_id AS id FROM conversation_stages WHERE agent = ? AND account = ? AND provider_session_id IS NOT NULL')
+    return this.db.prepare('SELECT DISTINCT provider_session_id AS id FROM conversation_stages WHERE agent = ? AND account = ? AND isolated_history = 0 AND provider_session_id IS NOT NULL')
       .all(agent, account).map((row) => String(row.id))
   }
 

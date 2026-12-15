@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { ShortcutAction } from '../../shared/keyboard-shortcuts'
 import { FilesSnapshot, PanelWindowsMessage, panelKindFromHash, type PanelCommand, type PanelDelivery, type PanelKind } from '../../shared/panel-window'
-import { dockScope, focusBrowserTab, useBrowserTabs } from './browser-state'
+import { dockScope, dockTabs, focusBrowserTab, useBrowserTabs } from './browser-state'
 import { addQuote } from './chat-quotes'
 import { focusPanelWindow, onPanelShortcut, onPanelWindows, openPanelWindow, panelHostReady, panelReceipt, sendPanelCommand } from './desktop-bridge'
 import { exportFileTabs, importFileTabs } from './file-tabs'
@@ -33,7 +33,7 @@ function commandsFor(kind: PanelKind): PanelCommand[] {
   if (kind === 'files') commands.push({ type: 'files-state', snapshot: filesSnapshot() })
   if (kind === 'terminal') commands.push({ type: 'select-terminal', id: state.activeTerminalId })
   if (kind === 'browser') {
-    const tabId = useBrowserTabs.getState()[dockScope(state)]?.selectedId
+    const tabId = dockTabs(useBrowserTabs.getState(), dockScope(state)).selectedId
     if (tabId) commands.push({ type: 'focus-tab', tabId })
   }
   return commands

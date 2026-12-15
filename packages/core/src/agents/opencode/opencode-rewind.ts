@@ -4,6 +4,7 @@ import type { FileRewind } from '@antumi/protocol'
 import { Rejection } from '../../rejection'
 import type { AcpPlacement } from '../acp/acp-driver'
 import type { RewindSession, SessionRewind } from '../agent-adapter'
+import { opencodeHistoryEnv } from './opencode-history'
 import { opencodeApi } from './opencode-cli'
 
 // Its ACP takes nothing back, but its own API does, on a session no process holds: staged (the files
@@ -20,7 +21,12 @@ export type OpenCodeUserMessage = { id: string; text: string }
 
 const UNPLACED = '没能在 OpenCode 的会话里对上这条消息'
 
-const sessionPath = (at: RewindSession) => `/api/session/${encodeURIComponent(at.providerSessionId)}`
+function request(at: RewindSession, method: Parameters<typeof opencodeApi>[0], suffix: string, body?: unknown): Promise<unknown> {
+  const route = `/api/session/${encodeURIComponent(at.providerSessionId)}${suffix}`
+  if (at.historyHome) return opencodeApi(method, route, at.cwd, body, opencodeHistoryEnv(at.historyHome))
+  if (body === undefined) return opencodeApi(method, route, at.cwd)
+  return opencodeApi(method, route, at.cwd, body)
+}
 
 // Its user messages, oldest first: what the user said, not what it adds itself (synthetic, skill,
 // compaction), which are messages of other types.
@@ -28,7 +34,7 @@ async function userMessages(at: RewindSession): Promise<OpenCodeUserMessage[]> {
   const found: OpenCodeUserMessage[] = []
   let query = new URLSearchParams({ type: 'user', order: 'asc', limit: String(PAGE) })
   while (true) {
-    const page = Page.parse(await opencodeApi('GET', `${sessionPath(at)}/message?${query}`, at.cwd))
+    const page = Page.parse(await request(at, 'GET', `/message?${query}`))
     found.push(...page.data)
     const next = page.cursor?.next
     if (!next || page.data.length < PAGE) return found
@@ -81,16 +87,16 @@ export const opencodeRewind: SessionRewind = {
   async preview(at, messageId) {
     const latest = (await userMessages(at)).at(-1)?.id
     const query = new URLSearchParams({ from: messageId, ...(latest && latest > messageId ? { to: latest } : {}) })
-    return fileRewind(at, Diff.parse(await opencodeApi('GET', `${sessionPath(at)}/diff?${query}`, at.cwd)).data, true)
+    return fileRewind(at, Diff.parse(await request(at, 'GET', `/diff?${query}`)).data, true)
   },
 
   async rewind(at, messageId, files) {
-    const staged = Staged.parse(await opencodeApi('POST', `${sessionPath(at)}/revert/stage`, at.cwd, { messageID: messageId, files }))
+    const staged = Staged.parse(await request(at, 'POST', '/revert/stage', { messageID: messageId, files }))
     try {
-      await opencodeApi('POST', `${sessionPath(at)}/revert/commit`, at.cwd)
+      await request(at, 'POST', '/revert/commit')
     } catch (error) {
       // Left staged, the session would read as cut while it is whole: put it, and the files, back.
-      await opencodeApi('DELETE', `${sessionPath(at)}/revert`, at.cwd).catch(() => undefined)
+      await request(at, 'DELETE', '/revert').catch(() => undefined)
       throw error
     }
     return fileRewind(at, files ? staged.data.files : [], false)

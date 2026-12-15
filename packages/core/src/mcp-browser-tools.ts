@@ -59,8 +59,8 @@ export const BROWSER_ARGUMENTS: Record<BrowserToolKind, z.ZodType<Record<string,
   console: z.object({ tabId: TabId, sinceNavigation: z.boolean().optional(), requestId: z.string().max(80).optional() })
 }
 
-const tabIdProperty = { tabId: { type: 'string', description: '标签页 id，可选；不给就用当前标签页' } }
-const refProperty = (what: string) => ({ ref: { type: 'string', description: `${what}在 browser_snapshot 里的 ref，如 e12 或 f1e12` } })
+const tabIdProperty = { tabId: { type: 'string', description: '标签页 id，默认当前标签页' } }
+const refProperty = (what: string) => ({ ref: { type: 'string', description: `${what}的 ref（来自 browser_snapshot）` } })
 
 type ToolSpec = {
   name: string

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { BrowserTab, Conversation } from '@antumi/protocol'
 import { type PanelDelivery, type PanelWindowsMessage } from '../../shared/panel-window'
 import { takeComposerInsertions } from './composer-insertions'
+import { useBrowserTabs, USER_TABS } from './browser-state'
 import { useCore } from './core-store'
 import { exportFileTabs, fileDraft, importFileTabs } from './file-tabs'
 import { panelContext } from './panel-window-context'
@@ -28,6 +29,7 @@ function emit(deliveries: PanelDelivery[], open: PanelWindowsMessage['open'] = [
 
 beforeEach(() => {
   useCore.setState(useCore.getInitialState(), true)
+  useBrowserTabs.setState({}, true)
   importFileTabs({ tabs: {}, drafts: [] })
   takeComposerInsertions(conversation.id)
   takeComposerInsertions(null)
@@ -111,6 +113,16 @@ it('moves the selected Git checkout into its window', async () => {
   await detachPanel('git')
   expect(open).toHaveBeenCalledWith('git', [{ type: 'context', ...panelContext(useCore.getState()) }, { type: 'show-git', location: gitLocation }])
   expect(useCore.getState()).toMatchObject({ gitPanelOpen: false, gitMaximized: false, panelWindows: ['git'], utilityPanelOrder: [] })
+})
+
+it('focuses the personal tab the dock falls back to when moving the browser into its window', async () => {
+  const open = vi.fn().mockResolvedValue(true)
+  vi.stubGlobal('window', { antumi: { openPanelWindow: open } })
+  const personal = BrowserTab.parse({ id: '66666666-6666-4666-8666-666666666666', conversationId: null, userOwned: true, url: 'http://localhost/login', title: 'Login', loading: false, active: true, createdAt: 1 })
+  useCore.setState({ section: 'conversations', selectedConversationId: conversation.id, browserPanelOpen: true, utilityPanelOrder: ['browser'] })
+  useBrowserTabs.setState({ [USER_TABS]: { tabs: [personal], selectedId: null } })
+  await detachPanel('browser')
+  expect(open).toHaveBeenCalledWith('browser', [{ type: 'context', ...panelContext(useCore.getState()) }, { type: 'focus-tab', tabId: personal.id }])
 })
 
 it.each([true, false])('retains the Git checkout when its window returns with docked=%s', (docked) => {

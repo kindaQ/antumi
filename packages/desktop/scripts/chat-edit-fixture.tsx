@@ -1,5 +1,6 @@
+import { PetPermissionBubble } from '../src/renderer/src/components/PetPermissionBubble'
 import { createRoot } from 'react-dom/client'
-import { composeMessage, createRpcClient, Task, type ChatItem, type ChatReference, type ChatQueued, type Conversation } from '@antumi/protocol'
+import { composeMessage, createRpcClient, Squad, Task, type ChatItem, type ChatReference, type ChatQueued, type Conversation } from '@antumi/protocol'
 import { ConversationChat } from '../src/renderer/src/components/ConversationChat'
 import { TaskChat } from '../src/renderer/src/components/TaskChat'
 import { saveComposerDraft } from '../src/renderer/src/composer-drafts'
@@ -15,6 +16,7 @@ const id = 'a0000000-0000-4000-8000-000000000021'
 const stageId = 'a0000000-0000-4000-8000-000000000022'
 const queueRef = 'a0000000-0000-4000-8000-000000000024'
 const taskId = 'a0000000-0000-4000-8000-000000000025'
+const teamPlan = query.has('team-plan')
 const taskChat = query.has('task')
 const upload = query.get('upload')
 const leading = query.get('leading')
@@ -22,12 +24,12 @@ const resume = query.get('resume')
 const interrupt = query.get('interrupt')
 const compact = { name: 'compact', description: 'Compact with instructions', argumentHint: '[instructions]' }
 const conversation: Conversation = {
-  id, agent: resume ? 'codearts' : leading === 'agent-command' ? 'zcode' : 'codex', ...(taskChat ? { taskId } : {}), title: 'Example', titleLocked: true,
+  id, ...(teamPlan ? { planOnly: true } : {}), agent: resume ? 'codearts' : leading === 'agent-command' ? 'zcode' : 'codex', ...(taskChat ? { taskId } : {}), title: 'Example', titleLocked: true,
   sessionId: resume ? null : 'session', workspacePath: '/project', projectPaths: ['/project'], managedWorkspace: false,
   createdAt: 0, updatedAt: 0, chat: resume ? null : { turn: upload || leading ? 'idle' : 'running', ...(interrupt ? { interruptTurnKey: 'turn-a' } : {}) }
 }
 const task = Task.parse({
-  id: taskId, title: 'Example task', details: '', status: 'running',
+  id: taskId, title: 'Example task', details: '', status: teamPlan ? 'pending' : 'running', ...(teamPlan ? { squadId: taskId } : {}),
   repos: [{ path: '/project', worktreePath: null, branch: null }], dependsOn: [], agent: resume ? 'codearts' : 'codex',
   conversationId: id, createdAt: 0, updatedAt: 0
 })
@@ -59,6 +61,10 @@ const historic: ChatItem = {
   images: [image('c')], ...(richHistory ? { references: historyReferences } : {})
 }
 function items(resumed = false): ChatItem[] {
+  if (teamPlan) return [{
+    kind: 'approval', id: 'plan', stageId, requestId: 'plan', revision: 1, at: 1, tool: 'ExitPlanMode',
+    title: 'Plan', toolItemId: null, detail: 'Implement', decisions: ['allow', 'deny'], resolution: null
+  }]
   const withdrawn = localStorage.getItem('withdrawn')
   const replies: ChatItem[] = query.has('quote') ? [
     { kind: 'assistant', id: 'reply', stageId, revision: 1, at: 2, text: 'First passage. Second passage.', streaming: false }
@@ -180,9 +186,26 @@ if (resume) {
     quotes: [originalQuote]
   })
 }
-if (!leading && !resume && !query.has('reopen')) saveComposerDraft(id, {
+if (!teamPlan && !leading && !resume && !query.has('reopen')) saveComposerDraft(id, {
   text: originalText, images: [image('a')], mentions: [reference(originalText, 'original.ts')], quotes: [originalQuote]
 })
+if (teamPlan) {
+  const squad = Squad.parse({
+    id: taskId, name: 'Team', leaderId: id, createdAt: 0, updatedAt: 0, archivedAt: null,
+    members: [
+      { id, name: 'Lead', agent: 'codex', capability: 'readOnly' },
+      { id: stageId, name: 'Dev', agent: 'codex', capability: 'develop' }
+    ]
+  })
+  const other = { ...squad, id: 'a0000000-0000-4000-8000-000000000027', name: 'Team B' }
+  Object.assign(window, {
+    showTeam: (available: boolean) => useCore.setState({ squads: available ? { [taskId]: squad } : {} }),
+    switchTeam: () => {
+      useCore.setState({ squads: { [taskId]: squad, [other.id]: other }, tasks: { [taskId]: { ...task, squadId: other.id } } })
+      return other.id
+    }
+  })
+}
 Object.assign(window, {
   trace, browserOpen: () => useCore.getState().browserPanelOpen, finishResume: () => finishResume?.(), finishWithdrawal: () => finishWithdrawal?.(), coreError: () => useCore.getState().error,
   completeTurn: () => useCore.setState({ conversations: { [id]: { ...conversation, chat: interrupt === 'next-turn' ? { turn: 'running', interruptTurnKey: 'turn-b' } : { turn: 'idle' } } } }),
@@ -198,4 +221,13 @@ function CurrentChat() {
   const current = useCore((state) => state.conversations[id])
   return <ConversationChat conversation={current} />
 }
-createRoot(document.getElementById('root')!).render(taskChat ? <TaskChat taskId={taskId} /> : <CurrentChat />)
+const root = createRoot(document.getElementById('root')!)
+if (query.has('pet')) {
+  const dependency = { ...task, id: stageId, conversationId: null, squadId: null }
+  useCore.setState({ tasks: { [taskId]: { ...task, dependsOn: [dependency.id] }, [dependency.id]: dependency } })
+  root.render(<PetPermissionBubble
+    queue={[{ conversationId: id, title: task.title, target: { kind: 'task', id: taskId },
+      request: { requestId: 'plan', kind: 'approval', tool: 'ExitPlanMode', title: 'Plan', decisions: ['allow', 'deny'], open: 1 } }]}
+    pickedId={id} onPick={() => {}} onOpenTarget={() => {}} onDismiss={() => {}}
+  />)
+} else root.render(taskChat ? <TaskChat taskId={taskId} /> : <CurrentChat />)

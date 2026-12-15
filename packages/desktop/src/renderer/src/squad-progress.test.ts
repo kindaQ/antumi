@@ -1,3 +1,4 @@
+import { noticesBetween } from './attention'
 import { describe, expect, it } from 'vitest'
 import { Squad, SquadRun, type Conversation } from '@antumi/protocol'
 import { clockText, memberProgress, membersOffMode, orderedWorks, workHeadline } from './squad-progress'
@@ -29,6 +30,11 @@ describe('a squad run at a glance', () => {
       { name: '开发', state: 'running', detail: '命令 pnpm test', conversationId: id(22), since: 201 },
       { name: '审查', state: 'queued', detail: '第 32 项', conversationId: id(23), since: null }
     ])
+  })
+
+  it('shows the leader as waiting while an async question survives the turn', () => {
+    const leader = conversation(20, { turn: 'idle', request: { requestId: 'r', kind: 'question', tool: null, decisions: [], title: 'Continue?', async: true, open: 1 } })
+    expect(memberProgress(run, { [leader.id]: leader })[0]).toMatchObject({ state: 'awaiting', detail: 'Continue?' })
   })
 
   it('falls back on the work itself before its conversation says anything, and waits on members as leader', () => {
@@ -67,4 +73,15 @@ describe('a squad run at a glance', () => {
     expect(clockText(3_725_000)).toBe('1:02:05')
     expect(clockText(-5)).toBe('0:00')
   })
+})
+
+it('notifies once for exhausted leader retries even without an approval popup', () => {
+  const snapshot = (value: SquadRun) => ({ tasks: {}, conversations: {}, unseen: {}, squadRuns: { [run.id]: value } })
+  const paused = { ...run, state: 'paused' as const }
+  const failed = { ...paused, delivery: { id: 'batch', workIds: [id(30)], text: 'result', wakeRetry: { failures: 3, retryAt: null } } }
+  expect(noticesBetween(snapshot(run), snapshot(failed), false, false)).toMatchObject([
+    { title: squad.name, target: { kind: 'task', id: run.taskId } }
+  ])
+  expect(noticesBetween(snapshot(failed), snapshot(failed))).toEqual([])
+  expect(noticesBetween(snapshot(run), snapshot(paused))).toEqual([])
 })

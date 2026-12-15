@@ -7,6 +7,7 @@ import { createQoderAccounts } from './qoder-account'
 import { detectQoderCli, qoderCatalog, qoderDefaultHome, qoderInstallation, qoderSignedIn, requireQoderCli } from './qoder-cli'
 import { createQoderDialect } from './qoder-dialect'
 import { QODER_VARIANTS, type QoderVariant } from './qoder-variant'
+import { prepareQoderHistory } from './qoder-history'
 
 // Its auto memory off (AgentLaunch.nativeMemory). Over ACP it runs as interactive, where its memory
 // follows these two settings, else a remote switch; --settings takes a file and outranks the
@@ -63,15 +64,20 @@ export function createQoderAdapter(variant: QoderVariant): AgentAdapter {
     startTimeoutMs: 60_000,
     // Auto and Bypass approve MCP calls themselves; Antumi keeps its terminal approval policy.
     mcpApproval: 'antumi',
-    catalog: (cwd, account) => qoderCatalog(variant, cwd, account),
+    catalog: (cwd, account, isolatedHistory) => qoderCatalog(variant, cwd, account, isolatedHistory),
     detect: (pathEnv, platform) => detectQoderCli(variant, pathEnv, platform),
+    detectChecksDefaultSignIn: true,
     signedIn: (home) => qoderSignedIn(variant, home),
     accounts: createQoderAccounts(variant),
     installation: (platform) => qoderInstallation(variant, platform),
     installWithoutApplication: true,
     launch: {
       mcp: (server) => server,
-      prepare: async (stage, _mcp, launch) => ({ command: await requireQoderCli(variant), args: await qoderMemoryArgs(stage, launch) }),
+      prepare: async (stage, _mcp, launch) => ({
+        command: await requireQoderCli(variant),
+        args: await qoderMemoryArgs(stage, launch),
+        ...(launch.isolatedHistory ? { env: await prepareQoderHistory(variant, stage.sessionsRoot, launch.account) } : {})
+      }),
       ready: async () => {}
     },
     turns: { serialized: true, stopAfterCancel: { cancelGraceMs: 3000, termGraceMs: 2000 }, retryByRestart: true, denialAsMessage: true },

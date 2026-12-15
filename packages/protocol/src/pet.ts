@@ -97,10 +97,39 @@ export const CodexPetGrid = z.object({
 export type CodexPetGrid = z.infer<typeof CodexPetGrid>
 export const CodexAsset = z.object({ size: z.number().int().positive().max(8 * 1024 * 1024), sha256: Digest })
 export type CodexAsset = z.infer<typeof CodexAsset>
-export const CodexPetManifest = PetMetadata.extend({ format: z.literal('codex'), codex: CodexPetGrid, assets: z.object({ 'spritesheet.webp': CodexAsset }) })
+export const PET_PNG_READ = 'pets-png'
+export const CodexSpritesheetFile = z.enum(['spritesheet.webp', 'spritesheet.png'])
+export type CodexSpritesheetFile = z.infer<typeof CodexSpritesheetFile>
+export const CodexPetManifest = PetMetadata.extend({
+  format: z.literal('codex'),
+  codex: CodexPetGrid,
+  assets: z.object({
+    'spritesheet.webp': CodexAsset.optional(),
+    'spritesheet.png': CodexAsset.optional()
+  }).superRefine((assets, ctx) => {
+    if (Boolean(assets['spritesheet.webp']) === Boolean(assets['spritesheet.png'])) {
+      ctx.addIssue({ code: 'custom', message: 'Codex pet requires exactly one spritesheet asset' })
+    }
+  })
+})
 export type CodexPetManifest = z.infer<typeof CodexPetManifest>
+export function codexSpritesheetFile(manifest: CodexPetManifest): CodexSpritesheetFile {
+  return manifest.assets['spritesheet.png'] ? 'spritesheet.png' : 'spritesheet.webp'
+}
 export const CodexPetAssetData = z.string().max(12 * 1024 * 1024).regex(/^[A-Za-z0-9+/]+=*$/)
-export const CodexPetResourceData = z.object({ manifest: CodexPetManifest, assets: z.object({ 'spritesheet.webp': CodexPetAssetData }) })
+export const CodexPetResourceData = z.object({
+  manifest: CodexPetManifest,
+  assets: z.object({
+    'spritesheet.webp': CodexPetAssetData.optional(),
+    'spritesheet.png': CodexPetAssetData.optional()
+  })
+}).superRefine((resource, ctx) => {
+  const file = codexSpritesheetFile(resource.manifest)
+  const other = file === 'spritesheet.png' ? 'spritesheet.webp' : 'spritesheet.png'
+  if (!resource.assets[file] || resource.assets[other] !== undefined) {
+    ctx.addIssue({ code: 'custom', message: `Codex resource data must match ${file}` })
+  }
+})
 export type CodexPetResourceData = z.infer<typeof CodexPetResourceData>
 export const PetResourceData = z.union([AntumiPetResourceData, CodexPetResourceData])
 export type PetResourceData = z.infer<typeof PetResourceData>
@@ -133,5 +162,5 @@ export const PetCommunitySearchResult = z.object({
   facets: z.object({ kinds: z.record(z.string(), z.number()), vibes: z.record(z.string(), z.number()) }).optional(), cached: z.boolean(), stale: z.boolean().optional()
 })
 export type PetCommunitySearchResult = z.infer<typeof PetCommunitySearchResult>
-export const PetCommunityPreviewResult = z.object({ slug: z.string(), mimeType: z.literal('image/webp'), data: CodexPetAssetData, width: z.number(), height: z.number(), columns: z.number(), rows: z.number(), frameWidth: z.number(), frameHeight: z.number(), spriteVersion: z.union([z.literal(1), z.literal(2)]) })
+export const PetCommunityPreviewResult = z.object({ slug: z.string(), mimeType: z.enum(['image/webp', 'image/png']), data: CodexPetAssetData, width: z.number(), height: z.number(), columns: z.number(), rows: z.number(), frameWidth: z.number(), frameHeight: z.number(), spriteVersion: z.union([z.literal(1), z.literal(2)]) })
 export type PetCommunityPreviewResult = z.infer<typeof PetCommunityPreviewResult>

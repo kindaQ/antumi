@@ -1,16 +1,26 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('react-native', () => ({ AppState: {}, Platform: { OS: 'android' } }))
+vi.mock('react-native', () => ({ AppState: {}, Platform: { OS: 'android' }, Appearance: { setColorScheme: vi.fn() } }))
 vi.mock('expo-application', () => ({}))
 vi.mock('expo-device', () => ({}))
 vi.mock('expo-crypto', () => ({ randomUUID: () => crypto.randomUUID() }))
 vi.mock('./android-connection', () => ({}))
-vi.mock('./storage', () => ({ saveSettings: vi.fn() }))
+vi.mock('./storage', () => ({
+  saveSettings: vi.fn(),
+  readDrafts: vi.fn(async () => ({})),
+  writeDrafts: vi.fn(async () => {}),
+  dropDrafts: vi.fn()
+}))
+vi.mock('./ssh', () => ({ sshError: () => null, openSshTunnel: vi.fn(), closeSshTunnel: vi.fn(async () => {}) }))
 vi.mock('./push', () => ({ forgetPush: vi.fn(), onPushChanged: () => () => {}, stopPush: vi.fn(), syncPush: vi.fn() }))
 
-import { setDraft, submitDraft, restoreDelivery, useSession, rememberProvider } from './session'
+import { writeDrafts } from './storage'
+import { EMPTY_DRAFT, setDraft, submitDraft, restoreDelivery, useSession, rememberProvider } from './session'
 
-beforeEach(() => useSession.setState({ drafts: {}, deliveries: {}, chats: {}, conversations: {} }))
+beforeEach(() => {
+  vi.clearAllMocks()
+  useSession.setState({ current: null, status: 'idle', drafts: {}, deliveries: {}, chats: {}, conversations: {} })
+})
 
 describe('submitting a phone draft', () => {
   it('immediately clears the input, preserves images and does not clear newly typed text on failure', async () => {
@@ -51,5 +61,57 @@ describe('phone provider preferences', () => {
     expect(useSession.getState().settings.defaultProviders).toEqual({
       'computer-a': { claude: 'gateway-a' }, 'computer-b': { claude: null }
     })
+  })
+})
+
+describe('persisting phone drafts per computer', () => {
+  it('saves typed drafts automatically, flushes clear/submit immediately, and persists restored failed drafts', async () => {
+    vi.useFakeTimers()
+    try {
+      useSession.setState({ current: 'computer-a', status: 'online' })
+      setDraft('chat-1', () => ({
+        text: 'half written',
+        images: [],
+        references: [{ start: 0, end: 4, target: { kind: 'file', path: '/w/a.ts', relative: 'a.ts' } }]
+      }))
+      // Text edits debounce briefly before hitting disk.
+      expect(writeDrafts).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(400)
+      expect(writeDrafts).toHaveBeenLastCalledWith('computer-a', expect.objectContaining({
+        'chat-1': expect.objectContaining({ text: 'half written' })
+      }))
+
+      // Adding an uploaded image persists immediately.
+      setDraft('chat-1', (draft) => ({ ...draft, images: [{ id: 'img-1', width: 20, height: 20 }] }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(writeDrafts).toHaveBeenLastCalledWith('computer-a', expect.objectContaining({
+        'chat-1': expect.objectContaining({ images: [{ id: 'img-1', width: 20, height: 20 }] })
+      }))
+
+      // Clearing the draft persists the removal immediately.
+      setDraft('chat-1', () => EMPTY_DRAFT)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(writeDrafts).toHaveBeenLastCalledWith('computer-a', {})
+
+      // Restoring a failed delivery persists the restored draft back under the active computer.
+      setDraft('chat-2', () => ({ text: 'retry me', images: [{ id: 'img-2', width: 10, height: 10 }] }))
+      submitDraft('chat-2')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(writeDrafts).toHaveBeenLastCalledWith('computer-a', {})
+      const ref = useSession.getState().deliveries['chat-2']![0]!.ref
+      useSession.setState((state) => ({
+        deliveries: {
+          ...state.deliveries,
+          'chat-2': state.deliveries['chat-2']!.map((each) => each.ref === ref ? { ...each, phase: 'failed' } : each)
+        }
+      }))
+      restoreDelivery('chat-2', ref)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(writeDrafts).toHaveBeenLastCalledWith('computer-a', expect.objectContaining({
+        'chat-2': expect.objectContaining({ text: 'retry me', images: [{ id: 'img-2', width: 10, height: 10 }] })
+      }))
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

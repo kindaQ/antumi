@@ -18,9 +18,9 @@ export class SquadStore {
     if (!row) throw new Rejection('squad-not-found')
     return Squad.parse(JSON.parse(String(row.data)))
   }
-  create(fields: SquadFields): Squad {
+  create(fields: SquadFields, id?: string): Squad {
     const at = this.now()
-    return this.save({ ...SquadFields.parse(fields), id: randomUUID(), archivedAt: null, createdAt: at, updatedAt: at })
+    return this.save({ ...SquadFields.parse(fields), id: id ?? randomUUID(), archivedAt: null, createdAt: at, updatedAt: at })
   }
   update(id: string, fields: SquadFields): Squad {
     return this.save({ ...this.get(id), ...SquadFields.parse(fields), updatedAt: this.now() })
@@ -47,7 +47,7 @@ export class SquadStore {
     this.db.prepare('INSERT INTO squad_runs (id, task_id, data) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data').run(parsed.id, parsed.taskId, JSON.stringify(parsed))
     return parsed
   }
-  patchRun(id: string, patch: Partial<Pick<SquadRun, 'state' | 'leaderConversationId' | 'summary' | 'works' | 'delivery' | 'permissionMode' | 'memberModes' | 'allowBypass' | 'openingPending'>>): SquadRun {
+  patchRun(id: string, patch: Partial<Pick<SquadRun, 'squad' | 'state' | 'leaderConversationId' | 'summary' | 'works' | 'delivery' | 'permissionMode' | 'memberModes' | 'allowBypass' | 'openingPending'>>): SquadRun {
     return this.saveRun({ ...this.run(id), ...patch })
   }
   patchWork(id: string, workId: string, patch: Partial<SquadWork>): SquadRun {

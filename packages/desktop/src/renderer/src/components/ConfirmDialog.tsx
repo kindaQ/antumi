@@ -15,7 +15,7 @@ function ConfirmForm() {
   const dialog = useRef<HTMLDialogElement>(null)
   const submit = useRef<HTMLButtonElement>(null)
   const asking = useConfirmDialog((state) => state.asking)
-  const [ticked, setTicked] = useState(asking?.option?.checked ?? false)
+  const [ticked, setTicked] = useState(() => asking?.options?.map((option) => option.checked) ?? [])
   // Enter takes the action only when it loses nothing; otherwise focus stays on Cancel, first.
   useEffect(() => {
     dialog.current?.showModal()
@@ -23,7 +23,7 @@ function ConfirmForm() {
     return () => dialog.current?.close()
   }, [])
   if (!asking) return null
-  const { message, confirm, cancel, danger, option, answer } = asking
+  const { message, confirm, cancel, danger, options, answer } = asking
   const { title, body } = asking.title ? { title: asking.title, body: message } : confirmParts(message)
   return <dialog ref={dialog} className="modal confirm-dialog" data-danger={danger || undefined} aria-labelledby="confirm-dialog-title" aria-describedby={body ? 'confirm-dialog-body' : undefined} onCancel={(event) => { event.preventDefault(); answer(false) }}>
     <form className="confirm-dialog-body" onSubmit={(event) => { event.preventDefault(); answer(true, ticked) }}>
@@ -31,7 +31,9 @@ function ConfirmForm() {
       <div className="confirm-dialog-text">
         <h2 id="confirm-dialog-title">{title}</h2>
         {body && <p id="confirm-dialog-body">{body}</p>}
-        {option && <label className="confirm-dialog-option"><input type="checkbox" checked={ticked} onChange={(event) => setTicked(event.target.checked)} />{option.label}</label>}
+        {options?.map((option, index) => <label key={option.label} className="confirm-dialog-option">
+          <input type="checkbox" checked={ticked[index] ?? option.checked} onChange={(event) => { const checked = event.target.checked; setTicked((now) => now.map((each, at) => (at === index ? checked : each))) }} />{option.label}
+        </label>)}
       </div>
       <footer className="confirm-dialog-footer">
         {cancel !== false && <button type="button" className="button" onClick={() => answer(false)}>{cancel ?? t('ChatCommandSettings.cancel')}</button>}

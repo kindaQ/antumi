@@ -53,6 +53,17 @@ describe('OpenCode taking its session back', () => {
     ])
   })
 
+  it('uses the isolated database and service paths when editing an isolated session', async () => {
+    const historyHome = path.resolve('opencode-history')
+    api.mockResolvedValueOnce(page([user('msg_01', 'first')]))
+    await expect(opencodeRewind.find({ ...at, historyHome }, { text: 'first', after: null, reply: null })).resolves.toBe('msg_01')
+    expect(api).toHaveBeenCalledWith('GET', '/api/session/ses_1/message?type=user&order=asc&limit=200', at.cwd, undefined, {
+      OPENCODE_DB: path.join(historyHome, 'opencode.db'),
+      XDG_DATA_HOME: path.join(historyHome, 'data'),
+      XDG_STATE_HOME: path.join(historyHome, 'state')
+    })
+  })
+
   it('says why where it cannot place the message, or read the session', async () => {
     api.mockResolvedValueOnce(page([user('msg_01', 'first')]))
     await expect(opencodeRewind.find(at, { text: 'other', after: 'msg_01', reply: null })).rejects.toMatchObject({ reason: 'rewind-unsupported', message: '没能在 OpenCode 的会话里对上这条消息' })

@@ -100,6 +100,8 @@ export function FileSource({ scope, tab, disk, wrap, writable, preview, ref }: {
   const conversationId = useFileQuoteTarget(scope)
   const saveKey = useShortcutLabel('save-file')
   const editor = useRef<EditorView | null>(null)
+  // Moves on with every newer read or save, so a reload's read that lost the race is dropped.
+  const revision = useRef(0)
   const base = useRef<{ text: string; doc: Text | null; mtimeMs: number | null }>({ text: disk.text, doc: null, mtimeMs: disk.mtimeMs })
   const [menu, setMenu] = useState<{ at: MenuPoint; selected: string; text: string; quote: string | null } | null>(null)
   const [notice, setNotice] = useState<Notice>(null)
@@ -135,6 +137,7 @@ export function FileSource({ scope, tab, disk, wrap, writable, preview, ref }: {
     setSaving(false)
     if (!result || editor.current !== view) return
     if (result.kind === 'conflict') { setNotice('conflict'); return }
+    revision.current += 1
     setBase(text, result.mtimeMs)
     setNotice(null)
     if (!syncDirty(view)) dropFileDraft(key, path)
@@ -146,10 +149,12 @@ export function FileSource({ scope, tab, disk, wrap, writable, preview, ref }: {
   const reload = async () => {
     const view = editor.current
     if (!view) return
+    const asked = ++revision.current
     const read = await perform((rpc) => rpc.call('files.read', { ...fileScopeParams(scope), path }))
-    if (read?.kind !== 'text' || editor.current !== view) return
+    if (read?.kind !== 'text' || editor.current !== view || revision.current !== asked) return
     setBase(read.text, read.mtimeMs ?? null)
     replace(view, read.text)
+    setPreviewText(read.text)
     setNotice(null)
     syncDirty(view)
     dropFileDraft(key, path)
@@ -205,6 +210,7 @@ export function FileSource({ scope, tab, disk, wrap, writable, preview, ref }: {
       if (current) view.dispatch({ effects: language.reconfigure(support) })
     }).catch(() => {})
     return () => {
+      revision.current += 1
       releaseDraft()
       current = false
       cancelAnimationFrame(restore)
@@ -220,6 +226,7 @@ export function FileSource({ scope, tab, disk, wrap, writable, preview, ref }: {
 
   // A fresh read: taken as is under no edits, else only noted, so typing is never thrown away.
   useEffect(() => {
+    revision.current += 1
     const view = editor.current
     if (!view) return
     if (view.state.sliceDoc() === disk.text) {

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { ALLOW_EVERYTHING } from './agent-permissions'
-import type { AgentPermissions } from './agent-profile'
+import { AgentProfile, type AgentPermissions } from './agent-profile'
 import type { Conversation } from './conversation'
-import { callerFenced, callerMode, canDelegate, checkCallerMode, handedOutMode } from './delegation-policy'
+import { agentCallModeSource, callerFenced, callerMode, canDelegate, checkCallerMode, handedOutMode, handedOutModeSource, narrowerThanCaller } from './delegation-policy'
 
 describe('canDelegate', () => {
   const conversation = (fields: Partial<Conversation>): Conversation => ({
@@ -10,6 +10,10 @@ describe('canDelegate', () => {
     sessionId: null, createdAt: 0, updatedAt: 0, ...fields
   }) as Conversation
   const profile = (permissions: AgentPermissions | null) => ({ permissions })
+
+  it('does not offer delegation without Antumi’s MCP tools', () => {
+    expect(canDelegate(conversation({ agent: 'openclaw' }))).toBe(false)
+  })
 
   it('lets a routine\'s run delegate only as an agent the user lets delegate with nobody watching', () => {
     const routineId = '00000000-0000-4000-8000-000000000002'
@@ -77,5 +81,35 @@ describe('the mode handed-out work runs in', () => {
     expect(callerFenced({ planOnly: true })).toBe(true)
     expect(callerFenced({ chatOptions: { permissionMode: 'plan', model: null, effort: null } })).toBe(true)
     expect(callerFenced({ chatOptions: { permissionMode: 'acceptEdits', model: null, effort: null } })).toBe(false)
+  })
+})
+
+describe('where a member\'s mode comes from', () => {
+  const profile = (fields: Record<string, unknown> = {}) => AgentProfile.parse({ id: '00000000-0000-4000-8000-000000000003', name: 'Dev', agent: 'codex', capability: 'develop', archivedAt: null, createdAt: 1, updatedAt: 1, ...fields })
+
+  it('names the first of what handedOutMode takes, the fence over all of them', () => {
+    expect(handedOutModeSource({ fenced: false })).toBe('caller')
+    expect(handedOutModeSource({ picked: 'ask', fenced: false })).toBe('picked')
+    expect(handedOutModeSource({ user: 'bypass', picked: 'ask', fenced: false })).toBe('agent')
+    expect(handedOutModeSource({ user: 'bypass', fenced: true })).toBe('fenced')
+  })
+
+  it('tells a member working in less than its caller', () => {
+    expect(narrowerThanCaller('acceptEdits', 'bypass')).toBe(true)
+    expect(narrowerThanCaller('bypass', 'bypass')).toBe(false)
+    expect(narrowerThanCaller('ask', null)).toBe(false)
+    // A caller that plans or reads has nothing wider to give.
+    expect(narrowerThanCaller('ask', 'plan')).toBe(false)
+  })
+
+  it('reads a call an older core made without it', () => {
+    const call = { profile: profile(), readOnly: false }
+    expect(agentCallModeSource(call)).toBe('caller')
+    expect(agentCallModeSource({ ...call, modeSource: 'picked' })).toBe('picked')
+    expect(agentCallModeSource({ ...call, profile: profile({ permissions: { mode: 'bypass' } }) })).toBe('agent')
+    expect(agentCallModeSource({ ...call, profile: profile({ delegationMode: 'acceptEdits' }) })).toBe('agent')
+    // Read-only by its instructions runs in the caller's mode; read-only without was fenced.
+    expect(agentCallModeSource({ ...call, readOnly: true, readOnlyByInstruction: true })).toBe('caller')
+    expect(agentCallModeSource({ ...call, readOnly: true, profile: profile({ permissions: { mode: 'bypass' } }) })).toBe('fenced')
   })
 })

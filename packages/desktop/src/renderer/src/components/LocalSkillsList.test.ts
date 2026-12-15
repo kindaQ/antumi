@@ -11,10 +11,10 @@ const repo = (id: string, activation: SkillRepo['activation']): SkillRepo => ({
 describe('antumiSkillAgents', () => {
   it('names each enabled skill with the agents that take it, never one that takes no skills', () => {
     const byName = antumiSkillAgents([
-      repo('a', { mode: 'selected', skills: ['deploy'], agents: ['claude', 'codex'] }),
+      repo('a', { mode: 'selected', skills: ['deploy'], agents: ['claude', 'gemini'] }),
       repo('b', { mode: 'all', skills: [], agents: ['opencode'] })
     ], [])
-    // Codex is given no bundle, so its own folder's deploy is not doubled.
+    // Gemini is given no bundle, so its own folder's deploy is not doubled.
     expect([...byName.get('deploy') ?? []]).toEqual(['claude', 'opencode'])
     expect([...byName.get('review') ?? []]).toEqual(['opencode'])
   })

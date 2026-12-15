@@ -29,6 +29,13 @@ export function latestSquadRun(taskId: string, runs: Readonly<Record<string, Squ
   return Object.values(runs).filter((run) => run.taskId === taskId).sort((a, b) => b.createdAt - a.createdAt)[0] ?? null
 }
 
+export function squadStatusLabel(task: Task, run: SquadRun | null | undefined): string | null {
+  if (!task.squadId || task.status !== 'running' || !run) return null
+  if (run.state === 'paused') return t('SquadWorkPanel.teamPaused')
+  if (run.state === 'running' && run.delivery?.wakeRetry) return t('SquadWorkPanel.retryingLeader')
+  return null
+}
+
 // A squad's task works through its members, each in a conversation of its own; any other task
 // through its one chat.
 export function taskActivity(task: Task, conversations: Readonly<Record<string, Conversation>>, runs: Readonly<Record<string, SquadRun>>): WorkActivity | null {

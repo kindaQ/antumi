@@ -56,7 +56,8 @@ export type UsageFailure = 'auth-expired' | 'request-failed'
 export class UsageFetchError extends Error {
   constructor(
     readonly code: UsageFailure,
-    message: string
+    message: string,
+    readonly details?: { httpStatus?: number; serviceCode?: number }
   ) {
     super(message)
   }
@@ -74,10 +75,10 @@ export async function fetchUsageJson(url: string, headers: Record<string, string
   }
   // Access tokens expire between agent runs; the agent's own CLI refreshes them, Antumi never writes credentials.
   if (response.status === 401 || response.status === 403) {
-    throw new UsageFetchError('auth-expired', `${url} answered ${response.status}`)
+    throw new UsageFetchError('auth-expired', `${url} answered ${response.status}`, { httpStatus: response.status })
   }
   if (!response.ok) {
-    throw new UsageFetchError('request-failed', `${url} answered ${response.status}`)
+    throw new UsageFetchError('request-failed', `${url} answered ${response.status}`, { httpStatus: response.status })
   }
   return response.json()
 }

@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { onBrowserFocused } from './desktop-bridge'
+import { usePreferences } from './preferences'
 
 // A turn can run for an hour, and everything that says so loops for as long as it does. While the
 // window is not the one being used, [data-resting] holds those loops still: their frames went to a
@@ -15,7 +16,8 @@ export const useBackgroundRest = create<{ resting: boolean }>()(() => ({ resting
 let pageFocused: string | null = null
 
 function apply(): void {
-  const resting = document.hidden || (!document.hasFocus() && pageFocused === null)
+  const resting = usePreferences.getState().pauseBackgroundAnimations
+    && (document.hidden || (!document.hasFocus() && pageFocused === null))
   if (resting) document.documentElement.dataset.resting = ''
   else delete document.documentElement.dataset.resting
   if (useBackgroundRest.getState().resting !== resting) useBackgroundRest.setState({ resting })
@@ -23,6 +25,9 @@ function apply(): void {
 
 export function startBackgroundRest(): void {
   apply()
+  usePreferences.subscribe((next, previous) => {
+    if (next.pauseBackgroundAnimations !== previous.pauseBackgroundAnimations) apply()
+  })
   window.addEventListener('focus', () => {
     // The keyboard is back here, so no page has it, even one closed while it did.
     pageFocused = null

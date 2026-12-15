@@ -28,9 +28,15 @@ async function prepare(home: string): Promise<void> {
   await linkShared(path.join(home, 'cli'), path.join(own, 'cli'), rest)
 }
 const Auth = z.object({
-  trae: z.object({ user_name: z.unknown().optional(), user_id: z.unknown().optional(), refresh_token: z.unknown().optional() }).nullish()
+  trae: z.object({ user_name: z.unknown().optional(), user_id: z.unknown().optional(), refresh_token: z.unknown().optional(), region: z.unknown().optional() }).nullish()
 })
 const authString = (value: unknown): string | null => typeof value === 'string' ? value.trim() || null : null
+// The site a sign-in is at (accountSites ids), by the region its auth.json names: TRAE has two sites, and every region but
+// China's is the international one's. Null where it names none.
+export function traeSiteOf(region: unknown): string | null {
+  const name = authString(region)
+  return name === null ? null : name.toUpperCase() === 'CN' ? 'cn' : 'intl'
+}
 const unknownIdentity = { email: null, identity: null, signedIn: null }
 const signedOut = { ...unknownIdentity, signedIn: false }
 
@@ -42,7 +48,7 @@ async function checkTraeIdentity(home: string | undefined) {
     const token = user?.refresh_token
     if (token == null || token === '') return signedOut
     if (typeof token !== 'string') return unknownIdentity
-    return { email: authString(user?.user_name), identity: authString(user?.user_id), signedIn: true }
+    return { email: authString(user?.user_name), identity: authString(user?.user_id), signedIn: true, site: traeSiteOf(user?.region) }
   } catch (error) {
     // The CLI removes the file on logout. A file we failed to read or parse says nothing.
     return error instanceof Error && 'code' in error && error.code === 'ENOENT' ? signedOut : unknownIdentity

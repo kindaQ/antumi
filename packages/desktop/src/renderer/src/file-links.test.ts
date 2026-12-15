@@ -50,12 +50,14 @@ describe('linkTarget', () => {
     expect(linkTarget('file:///Users/me/My%20Shots/a.png')).toEqual({ kind: 'file', path: '/Users/me/My Shots/a.png', line: null })
     expect(linkTarget('src/app.ts:42')).toEqual({ kind: 'file', path: 'src/app.ts', line: 42 })
     expect(linkTarget('app.ts:42:7')).toEqual({ kind: 'file', path: 'app.ts', line: 42 })
+    expect(linkTarget('Dockerfile:12')).toEqual({ kind: 'file', path: 'Dockerfile', line: 12 })
     expect(linkTarget('/repo/src/app.ts#L10-L20')).toEqual({ kind: 'file', path: '/repo/src/app.ts', line: 10 })
     expect(linkTarget('C:/repo/a.ts')).toEqual({ kind: 'file', path: 'C:/repo/a.ts', line: null })
+    expect(linkTarget('C:%5Crepo%5Ca.ts')).toEqual({ kind: 'file', path: 'C:\\repo\\a.ts', line: null })
   })
 
   it('leaves anchors and other schemes alone, but opens a note in Obsidian', () => {
-    for (const href of ['#usage', 'mailto:me@example.com', 'vscode://file/a.ts', 'javascript:alert(1)']) {
+    for (const href of ['#usage', 'mailto:me@example.com', 'mailto:123', 'tel:12345', 'vscode://file/a.ts', 'javascript:alert(1)', 'javascript:123', 'data:123', 'vbscript:1', 'java\tscript:alert(1)']) {
       expect(linkTarget(href)).toBeNull()
     }
     expect(linkTarget('obsidian://open?vault=notes&file=Daily%2F2026-10-13')).toEqual({ kind: 'app', href: 'obsidian://open?vault=notes&file=Daily%2F2026-10-13' })

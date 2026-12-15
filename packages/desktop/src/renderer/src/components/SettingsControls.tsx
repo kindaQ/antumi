@@ -1,5 +1,5 @@
 import { t } from '../i18n'
-import { useId, type ReactNode } from 'react'
+import { useId, type KeyboardEvent, type ReactNode } from 'react'
 import { RotateLeftIcon } from './icons'
 
 export function SettingsRow({
@@ -41,22 +41,51 @@ export function Segmented<T extends string>({
   labelId,
   value,
   options,
-  onChange
+  onChange,
+  disabled = false
 }: {
   labelId: string
   value: T
   options: readonly { value: T; label: string }[]
   onChange: (value: T) => void
+  disabled?: boolean
 }) {
+  const selected = options.findIndex((option) => option.value === value)
+
+  function moveSelection(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    if (disabled) return
+    let next: number
+    switch (event.key) {
+      case 'ArrowLeft':
+      case 'ArrowUp':
+        next = (index + options.length - 1) % options.length
+        break
+      case 'ArrowRight':
+      case 'ArrowDown':
+        next = (index + 1) % options.length
+        break
+      default:
+        return
+    }
+    event.preventDefault()
+    const option = options[next]
+    const buttons = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('button[role="radio"]')
+    buttons?.[next]?.focus()
+    if (option && next !== selected) onChange(option.value)
+  }
+
   return (
-    <div className="segmented" role="radiogroup" aria-labelledby={labelId}>
-      {options.map((option) => (
+    <div className="segmented" role="radiogroup" aria-labelledby={labelId} aria-disabled={disabled || undefined}>
+      {options.map((option, index) => (
         <button
           key={option.value}
           type="button"
           role="radio"
           aria-checked={option.value === value}
-          onClick={() => onChange(option.value)}
+          tabIndex={index === Math.max(0, selected) ? 0 : -1}
+          disabled={disabled}
+          onKeyDown={(event) => moveSelection(event, index)}
+          onClick={() => { if (!disabled) onChange(option.value) }}
         >
           {option.label}
         </button>

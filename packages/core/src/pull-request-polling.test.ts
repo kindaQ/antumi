@@ -6,6 +6,7 @@ import { Task, type PullRequestLink } from '@antumi/protocol'
 import { GitHubClient } from './github-client'
 import { PullRequestService } from './pull-request-service'
 import { PullRequestStore } from './pull-request-store'
+import { Rejection } from './rejection'
 import { TaskStore } from './task-store'
 
 const SHA = 'a'.repeat(40)
@@ -26,7 +27,25 @@ describe('PullRequestService polling', () => {
   let taskId: string
   let fetches: string[]
   let reply: (path: string) => Response
-  const watcher = () => { const listeners = new Set<() => void>(); return { onClose: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) }, close: () => listeners.forEach((listener) => listener()) } }
+  const watcher = () => {
+    const listeners = new Set<() => void>()
+    let registered = 0
+    let released = 0
+    let closed = 0
+    return {
+      onClose: (listener: () => void) => {
+        registered += 1
+        const wrapped = () => { closed += 1; listener() }
+        listeners.add(wrapped)
+        return () => {
+          released += 1
+          listeners.delete(wrapped)
+        }
+      },
+      close: () => { for (const listener of listeners) listener() },
+      counts: () => ({ active: listeners.size, registered, released, closed })
+    }
+  }
   const link = (overrides: Partial<PullRequestLink> = {}): PullRequestLink => ({
     taskId, repoPath: '/repo', repo: { host: 'github', owner: 'flyhero', name: 'antumi' }, number: 7, url: 'https://github.com/flyhero/antumi/pull/7', headBranch: 'antumi/abc', base: 'main',
     status: null, problem: null, fetchedAt: null, refreshing: false, ...overrides
@@ -45,7 +64,12 @@ describe('PullRequestService polling', () => {
     const client = new GitHubClient({ credentialsFor: () => [] }, { ghAccounts: async () => [{ login: null, token: 'gh-secret' }], fetch, now: () => Date.now() })
     const task = Task.parse({ ...tasks.create('A'), status: 'running', repos: [{ path: '/repo', worktreePath: '/repo-wt', branch: 'antumi/abc', startRef: null, start: null }] })
     taskId = task.id
-    service = new PullRequestService({ get: () => task }, { status: async () => { throw new Error('unused') }, execute: async () => { throw new Error('unused') } }, store, client, { now: () => Date.now() })
+    const get = (id: string) => {
+      const stored = tasks.get(id)
+      if (!stored) throw new Rejection('task-not-found', `no task "${id}"`)
+      return id === task.id ? task : stored
+    }
+    service = new PullRequestService({ get }, { status: async () => { throw new Error('unused') }, execute: async () => { throw new Error('unused') } }, store, client, { now: () => Date.now() })
   })
   afterEach(() => { service.stop(); store.close(); tasks.close(); rmSync(dir, { recursive: true, force: true }); vi.useRealTimers() })
 
@@ -151,5 +175,68 @@ describe('PullRequestService polling', () => {
     service.stop()
     await vi.advanceTimersByTimeAsync(10 * MINUTE)
     expect(pullFetches()).toBe(1)
+  })
+
+  it('releases its close listener on unwatch and ignores duplicate watch calls', () => {
+    const client = watcher()
+    service.watch(taskId, true, client)
+    service.watch(taskId, true, client)
+    expect(client.counts()).toEqual({ active: 1, registered: 1, released: 0, closed: 0 })
+
+    service.watch(taskId, false, client)
+    expect(client.counts()).toEqual({ active: 0, registered: 1, released: 1, closed: 0 })
+
+    client.close()
+    expect(client.counts()).toEqual({ active: 0, registered: 1, released: 1, closed: 0 })
+  })
+
+  it('unwatches and disconnects cleanly after a previously watched task is deleted', () => {
+    const earlier = watcher()
+    const leaving = watcher()
+    const closing = watcher()
+    service.watch(taskId, true, earlier)
+    service.watch(taskId, false, earlier)
+    service.watch(taskId, true, leaving)
+    service.watch(taskId, true, closing)
+
+    tasks.delete(taskId)
+
+    expect(() => service.watch(taskId, false, leaving)).not.toThrow()
+    expect(leaving.counts()).toEqual({ active: 0, registered: 1, released: 1, closed: 0 })
+
+    expect(() => closing.close()).not.toThrow()
+    expect(closing.counts()).toEqual({ active: 0, registered: 1, released: 1, closed: 1 })
+
+    expect(() => earlier.close()).not.toThrow()
+    expect(() => service.watch(taskId, false, earlier)).not.toThrow()
+    expect(earlier.counts()).toEqual({ active: 0, registered: 1, released: 1, closed: 0 })
+    expect(() => service.watch(taskId, true, earlier)).toThrow(Rejection)
+  })
+
+  it('releases watchers and stops polling when a watched task is deleted', async () => {
+    store.put(link())
+    service.start()
+    const first = watcher()
+    const second = watcher()
+    service.watch(taskId, true, first)
+    service.watch(taskId, true, second)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(pullFetches()).toBe(1)
+    expect(vi.getTimerCount()).toBe(1)
+
+    tasks.delete(taskId)
+    service.taskDeleted(taskId)
+
+    expect(first.counts()).toEqual({ active: 0, registered: 1, released: 1, closed: 0 })
+    expect(second.counts()).toEqual({ active: 0, registered: 1, released: 1, closed: 0 })
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(10 * MINUTE)
+    expect(pullFetches()).toBe(1)
+
+    expect(() => service.watch(taskId, false, first)).not.toThrow()
+    expect(() => first.close()).not.toThrow()
+    expect(() => second.close()).not.toThrow()
+    expect(first.counts().closed).toBe(0)
+    expect(second.counts().closed).toBe(0)
   })
 })

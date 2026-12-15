@@ -4,6 +4,7 @@ import { link, symlink } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { RESERVED_MCP_SERVER_NAME } from '@antumi/protocol'
+import { planLaunch } from '@antumi/protocol/node'
 import type { AgentCommand } from '../../agent-command'
 import { Rejection } from '../../rejection'
 import { launchDir, privateDir, type CommandRunner } from '../../stage-launch'
@@ -53,12 +54,18 @@ export function lockedCodexCommand(launch: AgentLaunch, lockdown: NonNullable<Ag
 const execute = promisify(execFile)
 const run: CommandRunner = async (command, args) => {
   await refreshActiveAgentProxy()
-  return (await execute(command, [...args], { env: buildActiveAgentChildEnv('codex'), timeout: 10_000, windowsHide: true })).stdout
+  const launch = planLaunch(command, [...args], process.cwd(), buildActiveAgentChildEnv('codex'))
+  const pending = execute(launch.file, launch.args, { env: launch.env, timeout: 10_000, windowsHide: true })
+  pending.child.stdin?.end()
+  return (await pending).stdout
 }
 
-export async function prepareCodexLockdown(stage: AgentStage, launch: AgentLaunch, version: CommandRunner = run): Promise<{ env?: Record<string, string> }> {
+type LockdownOptions = { command?: string; version?: CommandRunner }
+
+export async function prepareCodexLockdown(stage: AgentStage, launch: AgentLaunch, options: LockdownOptions = {}): Promise<{ env?: Record<string, string> }> {
   if (!launch.lockdown) return {}
-  const printed = await version('codex', ['--version'])
+  const { command = 'codex', version = run } = options
+  const printed = await version(command, ['--version'])
   const match = /^codex-cli (\d+)\.(\d+)\.(\d+)(?:\s|$)/.exec(printed.trim())
   const major = Number(match?.[1]), minor = Number(match?.[2]), patch = Number(match?.[3])
   if (!match || !(major > 0 || minor > 160 || (minor === 160 && patch >= 1))) {

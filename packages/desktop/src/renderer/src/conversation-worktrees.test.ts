@@ -20,4 +20,14 @@ describe('cleanableOnceAway', () => {
       worktree('call', { agentCall: { id: 'x', parentId: 'c', open: false } })
     ], 'c')).toEqual(['/antumi/worktrees/mine/app', '/antumi/worktrees/working/app'])
   })
+
+  it('offers a member\'s delegation worktree only for a member going with its caller, once its call ended', () => {
+    const list = [
+      worktree('member', { conversationId: 'm', agentCall: { id: 'x', parentId: 'c', open: false } }),
+      worktree('working', { conversationId: 'm', agentCall: { id: 'y', parentId: 'c', open: true }, inUse: true }),
+      worktree('dirty', { conversationId: 'm', agentCall: { id: 'z', parentId: 'c', open: false }, changes: 1 })
+    ]
+    expect(cleanableOnceAway(list, 'm')).toEqual([])
+    expect(cleanableOnceAway(list, 'm', true)).toEqual(['/antumi/worktrees/member/app'])
+  })
 })

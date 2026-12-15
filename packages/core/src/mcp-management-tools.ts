@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import {
   AgentProfileFields, ChatCommandFields, MANAGEMENT_EDIT_TOOLS, MANAGEMENT_READ_TOOLS, MANAGEMENT_TOOLS, MAX_SQUAD_MEMBERS, MIN_SQUAD_MEMBERS, RequestedTarget, RoutineSchedule, RoutineTarget, SquadFields, SquadMember, rpcMethods,
-  type Conversation, type RpcConnection, type RpcMethod, type RpcParams
+  type Conversation, type RpcConnection, type RpcMethod, type RpcParams, type Squad
 } from '@antumi/protocol'
 import { mcpInputSchema } from './mcp-schema'
 
@@ -12,7 +12,7 @@ function managementAccess(conversation: Conversation, squad: boolean): Access {
   if (squad || conversation.parentConversationId || conversation.discussionId || conversation.squadRunId
     || conversation.routineId || conversation.helperOf || conversation.archivedAt != null) return 'none'
   return conversation.workspaceReadOnly || conversation.planOnly
-    || ['plan', 'readOnly'].includes(conversation.chatOptions?.permissionMode ?? '') ? 'readOnly' : 'write'
+    || ['plan', 'readOnly', 'read-only'].includes(conversation.chatOptions?.permissionMode ?? '') ? 'readOnly' : 'write'
 }
 
 async function scope(rpc: RpcConnection, id: string) {
@@ -61,8 +61,9 @@ function tool<M extends RpcMethod>(name: string, feature: string, description: s
 
 // An edit where the RPC saves the whole item: the fields given go over what core has saved, so one
 // left out keeps its value rather than taking the default a new item would get.
-function editTool<M extends RpcMethod>(name: string, feature: string, description: string, input: z.ZodObject, what: string,
-  saved: (rpc: RpcConnection) => Promise<ReadonlyArray<{ id: string }>>, method: M, params: z.ZodType<RpcParams<M>>) {
+function editTool<M extends RpcMethod, T extends { id: string }>(name: string, feature: string, description: string, input: z.ZodObject, what: string,
+  saved: (rpc: RpcConnection) => Promise<ReadonlyArray<T>>, method: M, params: z.ZodType<RpcParams<M>>,
+  keep: (current: T, given: Record<string, unknown>) => Record<string, unknown> = (_current, given) => given) {
   return {
     feature,
     spec: spec(name, description, input),
@@ -73,7 +74,7 @@ function editTool<M extends RpcMethod>(name: string, feature: string, descriptio
       return withCore(async (rpc) => {
         const current = (await saved(rpc)).find((each) => each.id === given.id)
         if (!current) throw new Error(`找不到 ID 为 ${String(given.id)} 的${what}，先查询再修改`)
-        const merged = params.safeParse({ ...current, ...given })
+        const merged = params.safeParse({ ...current, ...keep(current, given) })
         if (!merged.success) throw invalid(merged.error)
         return rpc.call(method, merged.data)
       })
@@ -90,7 +91,18 @@ const EditId = z.object({ id: z.string().uuid() })
 // Nor its face, which the user rerolls. An edit keeps what the user set.
 const ProfileInput = AgentProfileFields.omit({ delegationMode: true, audience: true, permissions: true, projectPaths: true, coordinator: true, avatar: true })
 // A member's `profile` is a read-only snapshot filled by core from `profileId`, never supplied over MCP.
-const SquadMemberInput = SquadMember.omit({ profile: true }).strict()
+// Nor its permission mode, which goes before the team's: an agent could have a member allow everything.
+const SquadMemberInput = SquadMember.omit({ profile: true, permissionMode: true }).strict()
+// A member list handed in whole keeps the mode the user picked for each member it still holds.
+function keepMemberModes(current: Squad, given: Record<string, unknown>): Record<string, unknown> {
+  if (!Array.isArray(given.members)) return given
+  const modes = new Map(current.members.map((member) => [member.id, member.permissionMode ?? null]))
+  const withMode = (member: unknown) => {
+    const parsed = SquadMemberInput.safeParse(member)
+    return parsed.success ? { ...parsed.data, permissionMode: modes.get(parsed.data.id) ?? null } : member
+  }
+  return { ...given, members: given.members.map(withMode) }
+}
 const SquadCreateInput = z.object({ ...SquadFields.shape, members: z.array(SquadMemberInput).min(MIN_SQUAD_MEMBERS).max(MAX_SQUAD_MEMBERS) }).strict()
 const SquadUpdateInput = SquadCreateInput.partial().extend(EditId.shape).strict()
 // Desktop/core-internal conversation target fields (rich references, limit resume, plan approval) stay off MCP.
@@ -134,7 +146,7 @@ const tools = [
   editTool(MANAGEMENT_TOOLS.squadUpdate, 'squads',
     '修改团队配置。id 必填，仅传待改字段，其余保持原值；members 整体替换（传完整列表，leaderId 须指向只读成员且至少一名 develop）。先查团队获取 ID 和成员；不影响运行中的团队任务。',
     SquadUpdateInput, '团队', (rpc) => rpc.call('squads.list', {}),
-    'squads.update', rpcMethods['squads.update'].params),
+    'squads.update', rpcMethods['squads.update'].params, keepMemberModes),
   tool(MANAGEMENT_TOOLS.scheduleList, 'schedules',
     '列出一次性预约及近期执行记录，包含 ID、目标、状态、计划时间和错误。只读。',
     'schedules.list', rpcMethods['schedules.list'].params),

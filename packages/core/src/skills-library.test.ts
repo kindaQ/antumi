@@ -161,12 +161,12 @@ describe('SkillsLibrary', () => {
     expect(await library.bundleForAgent('pi')).toBeNull()
     await library.setActivation(repo.id, { mode: 'all', skills: ['notes'], agents: null })
     expect((await library.bundleForAgent('pi'))?.skills).toEqual([{ repo: repo.id, skill: 'notes' }])
-    expect(await library.bundleForAgent('codex')).toBeNull()
+    expect(await library.bundleForAgent('gemini')).toBeNull()
     const reopened = new SkillsLibrary(path.join(root, 'home', 'skills'), () => {})
     await reopened.load()
     expect(reopened.list()[0]?.activation).toEqual({ mode: 'all', skills: ['notes'], agents: null })
     await expect(library.setActivation(repo.id, { mode: 'selected', skills: ['missing'], agents: null })).rejects.toMatchObject({ reason: 'skills-invalid-selection' })
-    await expect(library.setActivation(repo.id, { mode: 'all', skills: [], agents: ['codex'] })).rejects.toMatchObject({ reason: 'skills-invalid-selection' })
+    await expect(library.setActivation(repo.id, { mode: 'all', skills: [], agents: ['gemini'] })).rejects.toMatchObject({ reason: 'skills-invalid-selection' })
   })
 
   it('keeps additions off in selected mode and includes them after an update in all mode', async () => {

@@ -565,14 +565,16 @@ function trashNativeErrorText(reason: NativeRuleTrashReason, detail?: string): s
 function RulePreviewSection({
   rules,
   projects,
+  initialProjectPath,
   onImportNative
 }: {
   rules: readonly CodingRule[]
   projects: readonly string[]
+  initialProjectPath: string | null
   onImportNative: (file: NativeRuleFile, selectedProject: string | null) => Promise<void>
 }) {
   const installed = useInstalledAgents()
-  const [projectPath, setProjectPath] = useState('')
+  const [projectPath, setProjectPath] = useState(initialProjectPath ?? '')
   const [agent, setAgent] = useState<AgentKind>(() => installed[0] ?? 'claude')
   const [workMode, setWorkMode] = useState<'develop' | 'readOnly'>('develop')
   const [nativeScopeFilter, setNativeScopeFilter] = useState<'all' | 'current'>('all')
@@ -588,9 +590,10 @@ function RulePreviewSection({
 
   const projectOptions = useMemo(() => {
     const all = new Set<string>(projects)
+    if (initialProjectPath) all.add(initialProjectPath)
     for (const rule of rules) if (rule.projectPath) all.add(rule.projectPath)
     return [...all]
-  }, [projects, rules])
+  }, [initialProjectPath, projects, rules])
 
   const agentOptions = useMemo(() => {
     const ordered: AgentKind[] = [...installed]
@@ -857,7 +860,7 @@ function RulePreviewSection({
   )
 }
 
-export function CodingRulesSettings() {
+export function CodingRulesSettings({ initialProjectPath = null }: { initialProjectPath?: string | null }) {
   const connected = useCore((s) => s.connection === 'connected')
   const enabled = useCodingRulesEnabled()
   const rules = useCore((s) => s.codingRules)
@@ -866,6 +869,7 @@ export function CodingRulesSettings() {
   const [projects, setProjects] = useState<string[]>([])
   const [query, setQuery] = useState('')
   const [scopeFilter, setScopeFilter] = useState<'all' | CodingRuleScope>('all')
+  const [projectFilter, setProjectFilter] = useState(initialProjectPath)
   const [togglingMaster, setTogglingMaster] = useState(false)
   const scopeFilterId = useId()
 
@@ -885,12 +889,20 @@ export function CodingRulesSettings() {
   const budget = useMemo(() => rulesBudgetStatus(rules), [rules])
   const needle = query.trim().toLocaleLowerCase()
   const filtered = rules.filter((rule) => {
+    if (projectFilter && rule.projectPath !== projectFilter) return false
     if (scopeFilter !== 'all' && rule.scope !== scopeFilter) return false
     if (!needle) return true
     return [rule.name, rule.description, rule.content, rule.projectPath]
       .some((value) => value?.toLocaleLowerCase().includes(needle))
   })
-  const canReorder = scopeFilter === 'all' && needle === '' && rules.length > 1
+  const canReorder = !projectFilter && scopeFilter === 'all' && needle === '' && rules.length > 1
+  const newRule = () => setDraft(projectFilter ? { ...NEW_DRAFT, scope: 'project', projectPath: projectFilter } : NEW_DRAFT)
+
+  const clearFilters = () => {
+    setQuery('')
+    setScopeFilter('all')
+    setProjectFilter(null)
+  }
 
   const move = (index: number, delta: -1 | 1) => {
     const target = index + delta
@@ -941,7 +953,7 @@ export function CodingRulesSettings() {
   }
 
   return (
-    <>
+    <div className="coding-rules-settings">
       <SettingsGroup>
         <SettingsRow
           label={t('CodingRules.masterToggle')}
@@ -986,13 +998,19 @@ export function CodingRulesSettings() {
             )}
           </div>
 
+          {projectFilter && (
+            <div className="settings-list-toolbar">
+              <span className="mono">{projectFilter}</span>
+              <button type="button" className="button ghost" onClick={clearFilters}>{t('CodingRules.scopeAll')}</button>
+            </div>
+          )}
           {rules.length === 0 ? (
             <SettingsEmptyState
               icon={<RulesIcon />}
               title={t('CodingRules.emptyTitle')}
               actions={
                 <>
-                  <button type="button" className="button primary" onClick={() => setDraft(NEW_DRAFT)}>
+                  <button type="button" className="button primary" onClick={newRule}>
                     {t('CodingRules.newRule')}
                   </button>
                   <button type="button" className="button" onClick={() => setImportOpen(true)}>
@@ -1029,7 +1047,7 @@ export function CodingRulesSettings() {
                   <button type="button" className="button" onClick={() => setImportOpen(true)}>
                     <DocumentIcon />{t('CodingRules.importRules')}
                   </button>
-                  <button type="button" className="button primary" onClick={() => setDraft(NEW_DRAFT)}>
+                  <button type="button" className="button primary" onClick={newRule}>
                     {t('CodingRules.newRule')}
                   </button>
                 </div>
@@ -1037,7 +1055,7 @@ export function CodingRulesSettings() {
               <p className="settings-list-count" role="status">
                 {t('CodingRules.count', { count: filtered.length, total: rules.length })}
               </p>
-              <ul className="settings-project-list">
+              <ul className="settings-project-list coding-rules-list">
                 {filtered.map((rule, index) => (
                   <RuleRow
                     key={rule.id}
@@ -1054,7 +1072,7 @@ export function CodingRulesSettings() {
               {filtered.length === 0 && (
                 <div className="settings-filter-empty">
                   <p>{t('CodingRules.noMatches')}</p>
-                  <button type="button" className="button ghost" onClick={() => { setQuery(''); setScopeFilter('all') }}>
+                  <button type="button" className="button ghost" onClick={clearFilters}>
                     {t('SidebarSearch.clear')}
                   </button>
                 </div>
@@ -1062,7 +1080,7 @@ export function CodingRulesSettings() {
             </>
           )}
 
-          <RulePreviewSection rules={rules} projects={projects} onImportNative={importNativeFile} />
+          <RulePreviewSection rules={rules} projects={projects} initialProjectPath={projectFilter} onImportNative={importNativeFile} />
         </>
       )}
 
@@ -1078,6 +1096,6 @@ export function CodingRulesSettings() {
           onClose={() => setImportOpen(false)}
         />
       )}
-    </>
+    </div>
   )
 }

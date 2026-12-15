@@ -29,6 +29,10 @@
 .chat-delegation-preview p { margin: 0; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .chat-delegation-hint, .chat-delegation-error { margin: 0 16px 12px; line-height: 1.6; color: var(--text-muted); overflow-wrap: anywhere; }
 .chat-delegation-error { color: var(--danger); }
+.chat-delegation-waiting-note { color: var(--warning-text); }
+.chat-delegation-waiting { align-items: center; gap: 8px; }
+.chat-delegation-waiting > svg { flex: none; width: 14px; height: 14px; color: var(--warning-text); }
+.chat-delegation-waiting .chat-queue-label { color: var(--warning-text); }
 .chat-delegation-footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px; padding: 8px 16px 12px; }
 .chat-delegation-meta { display: inline-flex; flex-wrap: wrap; gap: 8px; color: var(--text-3); }
 .chat-delegation-time { font-variant-numeric: tabular-nums; }

@@ -172,6 +172,24 @@ describe('DiscussionPresetStore & DiscussionPresetService', () => {
     expect(presets.list()).toEqual([updated])
   })
 
+  it('creates under a named id only when an import asks for it, and refuses one that was deleted', () => {
+    const fields = {
+      name: 'Carried over',
+      members: [
+        { agent: 'claude' as const, name: 'One', role: '' },
+        { agent: 'codex' as const, name: 'Two', role: '' }
+      ],
+      chair: 0
+    }
+    const id = randomUUID()
+    const created = presets.save(fields, id, { createWithId: true })
+    expect(created.id).toBe(id)
+    presets.delete(id)
+    expect(() => presets.save(fields, id)).toThrowError(Rejection)
+    const recreated = presets.save(fields, id, { createWithId: true })
+    expect(recreated.id).toBe(id)
+  })
+
   it('persists presets across restarts, sorts by updatedAt desc, and enforces validation & unique names', () => {
     const first = presets.save({
       name: 'Code Review',

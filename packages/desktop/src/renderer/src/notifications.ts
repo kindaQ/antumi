@@ -87,7 +87,7 @@ export function startNotifications(): void {
     } else if (changed && !stopped) tellRework([changed])
     // Back in touch with core: what it did on its own meanwhile, or while the app was closed.
     if (next.connection === 'connected' && prev.connection !== 'connected' && next.rpc?.features.includes('source-rework')) void catchUpRework(next)
-    if ((next.conversations !== prev.conversations || next.tasks !== prev.tasks) && away) {
+    if ((next.conversations !== prev.conversations || next.tasks !== prev.tasks || next.squadRuns !== prev.squadRuns) && away) {
       for (const notice of noticesBetween(prev, next, !popupOn(), !islandUp())) {
         if (notice.turnKey) {
           if (toldTurns.has(notice.turnKey)) continue

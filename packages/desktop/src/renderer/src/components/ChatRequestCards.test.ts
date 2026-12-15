@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import type { ChatItem } from '@antumi/protocol'
+import { Conversation, type ChatItem } from '@antumi/protocol'
 import { ChatApprovalCard, ChatQuestionCard, ChatRequestLine } from './ChatRequestCards'
 
 const saved = vi.hoisted(() => ({ agentProfiles: {} as Record<string, { id: string; name: string }> }))
@@ -181,4 +181,17 @@ it.each([false, 'choice__other'] as const)('keeps the form controls within the s
   expect(html).toContain('不回答')
   const receipt = renderToStaticMarkup(createElement(ChatRequestLine, { item: { ...item, answers: { choice__other: ['First'] }, resolution: 'answered' } }))
   expect(receipt.includes('data-typed="true"')).toBe(Boolean(freeTextField))
+})
+
+it('tells a delegated member\'s card where its mode is set, not to switch one it has no picker for', () => {
+  const item: ApprovalItem = { ...approval, choices: [{ id: 'once', decision: 'allow', grants: [] }, { id: 'deny', decision: 'deny', grants: [] }] }
+  const own = renderToStaticMarkup(createElement(ChatApprovalCard, { conversationId: 'conversation', item, tool: undefined }))
+  expect(own).toContain('换个权限模式')
+  const member = Conversation.parse({
+    id: '11111111-1111-4111-8111-111111111111', title: 'm', titleLocked: false, agent: 'codex', projectPaths: ['/p'], workspacePath: '/p', managedWorkspace: false, sessionId: null, createdAt: 0, updatedAt: 0,
+    parentConversationId: '22222222-2222-4222-8222-222222222222', agentCallId: '33333333-3333-4333-8333-333333333333', chatOptions: { permissionMode: 'acceptEdits', model: null, effort: null }
+  })
+  const html = renderToStaticMarkup(createElement(ChatApprovalCard, { conversationId: member.id, item, tool: undefined, conversation: member }))
+  expect(html).not.toContain('换个权限模式')
+  expect(html).toContain('在委派时定下')
 })

@@ -150,7 +150,7 @@ export type TaskCallStep =
 export function taskCallStep(call: Pick<TaskCall, 'id' | 'state' | 'attempt' | 'questions' | 'step' | 'handledTurn' | 'plan' | 'planning' | 'planRetried' | 'conversationId'>, facts: TaskCallFacts): TaskCallStep {
   const { task, chat } = facts
   if (call.state === 'cancelled' || call.state === 'done') return { kind: 'none' }
-  if (!task) return { kind: 'failed', error: TASK_CALL_GONE }
+  if (!task) return call.state === 'failed' ? { kind: 'none' } : { kind: 'failed', error: TASK_CALL_GONE }
   if (task.status === 'abandoned') return { kind: 'state', state: 'cancelled' }
   if (task.status === 'done') return { kind: 'state', state: 'done' }
   if (task.status === 'review') return call.state === 'review' ? { kind: 'none' } : { kind: 'hand-back' }

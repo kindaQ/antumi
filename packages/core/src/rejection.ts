@@ -2,7 +2,9 @@
 export class Rejection extends Error {
   constructor(
     readonly reason: string,
-    message: string = reason
+    message: string = reason,
+    // What a user may want to copy into a report, too long for the message.
+    readonly detail?: string
   ) {
     super(message)
     this.name = 'Rejection'

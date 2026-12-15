@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { Squad, SquadRun, Task, type Conversation } from '@antumi/protocol'
 import { WorkingSummary } from './components/WorkingSummary'
 import { TaskActivity } from './components/TaskActivity'
-import { conversationActivity, taskActivity } from './work-activity'
+import { conversationActivity, squadStatusLabel, taskActivity } from './work-activity'
 
 const id = (n: number) => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`
 const conversation = (n: number, chat: Conversation['chat']): Conversation => ({ id: id(n), title: '', titleLocked: true, agent: 'codex', workspacePath: '/w', projectPaths: ['/w'], managedWorkspace: false, sessionId: 's', createdAt: 0, updatedAt: 0, chat })
@@ -19,6 +19,14 @@ const run = SquadRun.parse({ id: id(10), taskId: 'squad-task', squad, leaderConv
 const squadTask = { ...task, id: 'squad-task', squadId: squad.id }
 
 describe('who is at work', () => {
+  it('shows a paused team or a pending retry instead of a running task with an idle leader', () => {
+    const active = { ...squadTask, status: 'running' as const }
+    expect(squadStatusLabel(active, { ...run, state: 'paused' })).toBe('团队已暂停')
+    expect(squadStatusLabel(active, { ...run, delivery: { id: 'batch', text: '', workIds: [], wakeRetry: { failures: 1, retryAt: 100 } } })).toBe('正在重试唤醒队长')
+    expect(squadStatusLabel(active, run)).toBeNull()
+    expect(squadStatusLabel({ ...active, status: 'done' }, { ...run, state: 'paused' })).toBeNull()
+  })
+
   it('reads a chat\'s turn: what it is on, or what it asked', () => {
     expect(conversationActivity(conversation(7, { turn: 'running', doing: { tool: 'Bash', title: 'pnpm test' } }), 'codex')).toEqual({ state: 'running', workers: [{ agent: 'codex', name: 'Codex' }], detail: '命令 pnpm test' })
     expect(conversationActivity(conversation(7, { turn: 'awaiting', request: { requestId: 'r', kind: 'approval', tool: 'Bash', title: 'git push', decisions: [], open: 1 } }), 'codex')).toMatchObject({ state: 'awaiting', detail: 'git push' })

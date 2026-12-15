@@ -11,7 +11,7 @@ export type ChatChanges = { items: ChatItem[]; deltas: Array<{ itemId: string; a
 
 // A turn that failed because the account's usage limit was reached, as either agent says so:
 // its words, and when the limit lifts if it said.
-export type UsageLimitHit = { message: string | null; resetsAt: number | null }
+export type UsageLimitHit = Pick<Extract<ChatItem, { kind: 'usageLimit' }>, 'message' | 'resetsAt' | 'rateLimited'>
 
 const MAX_TEXT = 20_000
 
@@ -57,6 +57,13 @@ export class ChatItems {
     return this.deliveries.get(`u:${ref}`)
   }
 
+  // A receipt may have no visible message, and an imported user item no receipt.
+  messageIds(): Set<string> {
+    const ids = new Set(this.deliveries.keys())
+    for (const id of this.items.keys()) if (id.startsWith('u:')) ids.add(id)
+    return ids
+  }
+
   rememberReferences(ref: string, references: ChatReference[]): void {
     this.references.set(`u:${ref}`, references)
   }
@@ -75,6 +82,10 @@ export class ChatItems {
       if (references) body = { ...body, references: validChatReferences(body.text, references) }
     }
     const previous = this.items.get(body.id)
+    if (body.kind === 'turn' && !previous) {
+      const state = this.items.get('state')
+      if (state?.kind === 'state') body = { ...body, modelSettings: { model: state.model, effort: state.effort } }
+    }
     const item: ChatItem = { ...body, stageId: this.stageId, revision: (previous?.revision ?? 0) + 1, at: previous?.at ?? at }
     if (!previous) {
       this.order.push(body.id)
@@ -139,7 +150,7 @@ export class ChatItems {
   // done about it is core's to say; until it does, the limit only waits.
   usageLimit(turnId: string, hit: UsageLimitHit, at: number): void {
     const id = `limit:${turnId.replace(/^turn:/, '')}`
-    this.put({ id, kind: 'usageLimit', message: hit.message, resetsAt: hit.resetsAt, autoContinue: false, status: 'waiting', continueAt: null, continuedAt: null, error: null }, at)
+    this.put({ id, kind: 'usageLimit', ...hit, autoContinue: false, status: 'waiting', continueAt: null, continuedAt: null, error: null }, at)
   }
 
   list(): ChatItem[] {

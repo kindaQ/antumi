@@ -7,6 +7,7 @@ const { openURL } = vi.hoisted(() => ({
 
 vi.mock('react-native', () => ({
   Linking: { openURL },
+  Platform: { OS: 'android' },
   ScrollView: 'ScrollView',
   StyleSheet: { create: <T>(styles: T): T => styles, hairlineWidth: 1 },
   Text: 'Text',
@@ -19,6 +20,12 @@ vi.mock('react-native-svg', () => ({ SvgXml: 'SvgXml' }))
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>()
   return { ...actual, useMemo: <T>(factory: () => T) => factory() }
+})
+
+// Called outside a render, where the palette store's hook cannot run.
+vi.mock('../theme', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../theme')>()
+  return { ...actual, useTheme: () => actual.PALETTES.terracotta.light }
 })
 
 import { Markdown } from './markdown'

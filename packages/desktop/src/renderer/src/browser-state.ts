@@ -1,7 +1,7 @@
 import { createContext, useEffect, useMemo, useState } from 'react'
 import { create } from 'zustand'
-import { isBrowserTool, type AgentKind, type BrowserTab, type RpcConnection } from '@antumi/protocol'
-import { perform, showBrowserPanel, showBrowserTab, useCore, type CoreState } from './core-store'
+import { isBrowserTool, type AgentKind, type AgentProfile, type BrowserTab, type RpcConnection } from '@antumi/protocol'
+import { maximizedUtilityPanel, perform, showBrowserPanel, showBrowserTab, useCore, type CoreState } from './core-store'
 import { urlPath } from './file-links'
 import { usePreferences } from './preferences'
 import { browserHomepage } from './desktop-bridge'
@@ -84,6 +84,16 @@ export function useDockScope(): string {
   return useCore((s) => dockScope(s, lent))
 }
 
+// Whether the dock is showing this scope right now: the chat it follows, with the browser panel up
+// and the browser not in a window of its own. Only the tab the user is looking at is worth keeping
+// when the chat's first tab arrives.
+function dockShowing(scope: string): boolean {
+  const s = useCore.getState()
+  const maximized = maximizedUtilityPanel(s)
+  return s.browserPanelOpen && !s.panelWindows.includes('browser')
+    && (!maximized || maximized === 'browser') && dockScope(s) === scope
+}
+
 // Every tab, grouped by owner, with the scope of all kept in step.
 function withAll(state: Record<string, BrowserTabs>): Record<string, BrowserTabs> {
   const all = Object.entries(state).filter(([key]) => key !== ALL_TABS).flatMap(([, each]) => each.tabs)
@@ -92,24 +102,36 @@ function withAll(state: Record<string, BrowserTabs>): Record<string, BrowserTabs
   const scopes: Record<string, BrowserTabs> = { ...state, [ALL_TABS]: next }
   if (awaited && wanted) {
     const scope = showScope(wanted, awaited)
-    scopes[scope] = { tabs: scopes[scope]?.tabs ?? [], selectedId: awaited.id }
     wanted = null
+    return chooseTab(scopes, scope, awaited.id)
   }
   return scopes
 }
 
 // The selection stays where it was while that tab is open; otherwise the one the agent last used,
-// else the newest.
+// else the newest. An empty list has no tab to keep, so the scope falls back on the user's own.
 export function selectAfter(current: BrowserTabs | undefined, tabs: readonly BrowserTab[], personalTabs: readonly BrowserTab[] = []): BrowserTabs {
   const selected = current?.selectedId
-  const kept = selected && (tabs.some((tab) => tab.id === selected) || personalTabs.some((tab) => tab.id === selected)) ? selected : null
+  const kept = selected && tabs.length > 0 && (tabs.some((tab) => tab.id === selected) || personalTabs.some((tab) => tab.id === selected)) ? selected : null
   return { tabs: [...tabs], selectedId: kept ?? tabs.find((tab) => tab.active)?.id ?? tabs.at(-1)?.id ?? null }
+}
+
+// Which scope shows which tab, and the user's own selection kept in step: the tab picked in a chat is
+// the one the next chat without tabs of its own shows.
+function chooseTab(state: Record<string, BrowserTabs>, scope: string, tabId: string | null): Record<string, BrowserTabs> {
+  const next: Record<string, BrowserTabs> = { ...state, [scope]: { tabs: state[scope]?.tabs ?? [], selectedId: tabId } }
+  const personal = state[USER_TABS]
+  if (tabId && scope !== USER_TABS && personal?.tabs.some((tab) => tab.id === tabId)) {
+    next[USER_TABS] = { tabs: personal.tabs, selectedId: tabId }
+  }
+  return next
 }
 
 export function receiveBrowserTabs(conversationId: string | null, tabs: readonly BrowserTab[]): void {
   const scope = scopeOf(conversationId)
   useBrowserTabs.setState((s) => {
-    const next = { ...s, [scope]: selectAfter(s[scope], tabs, conversationId ? s[USER_TABS]?.tabs : undefined) }
+    const shown = shownTabs(s, scope, dockShowing(scope))
+    const next = { ...s, [scope]: selectAfter(shown, tabs, conversationId ? s[USER_TABS]?.tabs : undefined) }
     if (!conversationId) {
       for (const [key, each] of Object.entries(s)) {
         if (key !== USER_TABS && key !== ALL_TABS) next[key] = selectAfter(each, each.tabs, tabs)
@@ -131,22 +153,48 @@ export function receiveAllBrowserTabs(tabs: readonly BrowserTab[]): void {
     }
     const next: Record<string, BrowserTabs> = {}
     for (const scope of new Set([...Object.keys(s), ...groups.keys()])) {
-      if (scope !== ALL_TABS) next[scope] = selectAfter(s[scope], groups.get(scope) ?? [], scope === USER_TABS ? undefined : groups.get(USER_TABS))
+      if (scope !== ALL_TABS) next[scope] = selectAfter(shownTabs(s, scope, dockShowing(scope)), groups.get(scope) ?? [], scope === USER_TABS ? undefined : groups.get(USER_TABS))
     }
     return withAll({ ...next, ...(s[ALL_TABS] ? { [ALL_TABS]: s[ALL_TABS] } : {}) })
   })
 }
 
 export function selectBrowserTab(scope: string, tabId: string | null): void {
-  useBrowserTabs.setState((s) => ({ [scope]: { tabs: s[scope]?.tabs ?? [], selectedId: tabId } }))
+  useBrowserTabs.setState((s) => chooseTab(s, scope, tabId))
 }
 
 const NO_TABS: BrowserTabs = { tabs: [], selectedId: null }
 
+// What the dock shows for a scope: its own tabs, then the user's own. A chat without tabs of
+// its own keeps showing one the user opened; ALL_TABS and USER_TABS already hold every tab.
+export function dockTabs(state: Record<string, BrowserTabs>, scope: string): BrowserTabs {
+  const own = state[scope] ?? NO_TABS
+  const personal = scope === ALL_TABS || scope === USER_TABS ? NO_TABS : state[USER_TABS] ?? NO_TABS
+  return {
+    tabs: [...own.tabs, ...personal.tabs],
+    selectedId: own.selectedId
+      ?? own.tabs.find((tab) => tab.active)?.id
+      ?? own.tabs.at(-1)?.id
+      ?? personal.selectedId
+      ?? personal.tabs.find((tab) => tab.active)?.id
+      ?? personal.tabs.at(-1)?.id
+      ?? null
+  }
+}
+
+// A chat with no tabs of its own shows one of the user's. While the dock shows that chat, carry
+// the shown tab's id as the selection (it can be a personal tab, absent from this scope's own
+// tabs), so the agent's first tab joins the strip without pulling the panel off the page. A chat
+// the dock is not showing follows its own tabs.
+function shownTabs(state: Record<string, BrowserTabs>, scope: string, shown: boolean): BrowserTabs | undefined {
+  const own = state[scope]
+  if (!shown || (own && own.tabs.length > 0)) return own
+  return { tabs: [], selectedId: dockTabs(state, scope).selectedId }
+}
+
 export function useBrowserPanelTabs(scope: string): BrowserTabs {
-  const own = useBrowserTabs((s) => s[scope]) ?? NO_TABS
-  const personal = useBrowserTabs((s) => scope === ALL_TABS || scope === USER_TABS ? NO_TABS : s[USER_TABS] ?? NO_TABS)
-  return useMemo(() => ({ tabs: [...own.tabs, ...personal.tabs], selectedId: own.selectedId }), [own, personal])
+  const state = useBrowserTabs()
+  return useMemo(() => dockTabs(state, scope), [state, scope])
 }
 
 // What the panel should show once it knows the tabs: a conversation's own, or one tab by id,
@@ -278,6 +326,11 @@ export function useConversationAgents(): (conversationId: string | null) => Agen
     if (conversationId === null) return null
     return conversations[conversationId]?.agent ?? Object.values(tasks).find((each) => each.conversationId === conversationId)?.agent ?? null
   }
+}
+
+export function useConversationProfiles(): (conversationId: string | null) => AgentProfile | null {
+  const conversations = useCore((s) => s.conversations)
+  return (conversationId) => conversationId === null ? null : conversations[conversationId]?.profile ?? null
 }
 
 export function useConversationNames(): (conversationId: string | null) => string | null {

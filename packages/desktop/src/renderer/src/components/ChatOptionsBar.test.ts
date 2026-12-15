@@ -1,12 +1,18 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ChatItem, Conversation } from '@antumi/protocol'
+import { createRpcClient, type ChatItem, type Conversation } from '@antumi/protocol'
 import { useAgentCatalog } from '../agent-models'
 import { useCore } from '../core-store'
-import { ChatOptionsBar, switchesProvider } from './ChatOptionsBar'
+import { t } from '../i18n'
+import { ChatOptionsBar, serviceTierOptions, switchesProvider } from './ChatOptionsBar'
 
-vi.mock('../agent-models', () => ({ useAgentCatalog: vi.fn() }))
+vi.mock('../agent-models', async (importOriginal) => ({ ...(await importOriginal<typeof import('../agent-models')>()), useAgentCatalog: vi.fn() }))
+vi.mock('../core-store', async (importOriginal) => {
+  const store = await importOriginal<typeof import('../core-store')>()
+  const useCore = Object.assign(<T>(select: (state: ReturnType<typeof store.useCore.getState>) => T) => select(store.useCore.getState()), store.useCore)
+  return { ...store, useCore }
+})
 
 const conversation: Conversation = {
   id: 'imported', title: 'Imported session', titleLocked: false, agent: 'zcode',
@@ -30,13 +36,13 @@ describe('models before an imported session resumes', () => {
   it.each([state, null])('offers the catalog when the transcript has no model list (%j)', (state) => {
     const html = renderToStaticMarkup(createElement(ChatOptionsBar, { conversation, state }))
     expect(html).toContain('GLM Flash')
-    expect(useAgentCatalog).toHaveBeenCalledWith('zcode', true, null, undefined)
+    expect(useAgentCatalog).toHaveBeenCalledWith('zcode', true, null, undefined, undefined)
   })
 
   it('keeps an unavailable selected provider in catalog requests instead of using native models', () => {
     const providerId = '00000000-0000-4000-8000-000000000123'
     renderToStaticMarkup(createElement(ChatOptionsBar, { conversation: { ...conversation, modelProvider: providerId }, state: null }))
-    expect(useAgentCatalog).toHaveBeenCalledWith('zcode', true, null, providerId)
+    expect(useAgentCatalog).toHaveBeenCalledWith('zcode', true, null, providerId, undefined)
   })
 
   it('discards stale stage models after a provider switch that still needs to restart', () => {
@@ -48,20 +54,33 @@ describe('models before an imported session resumes', () => {
     expect(html).toContain('默认模型')
     expect(html).not.toContain('Old provider model')
     expect(render('zai/flash')).toContain('GLM Flash')
-    expect(useAgentCatalog).toHaveBeenCalledWith('zcode', true, null, undefined)
+    expect(useAgentCatalog).toHaveBeenCalledWith('zcode', true, null, undefined, undefined)
   })
 
   it('keeps a stopped stage’s model list when it already has one', () => {
     const html = renderToStaticMarkup(createElement(ChatOptionsBar, { conversation, state: { ...state, models: [{ ...model, label: 'Stage model' }] } }))
     expect(html).toContain('Stage model')
     expect(html).not.toContain('GLM Flash')
-    expect(useAgentCatalog).toHaveBeenCalledWith('zcode', false, null, undefined)
+    expect(useAgentCatalog).toHaveBeenCalledWith('zcode', false, null, undefined, undefined)
+  })
+
+  it('takes a stopped chat’s models from the catalog where its stage listed levels only for the model it ran', () => {
+    const opencode = { ...conversation, agent: 'opencode' as const }
+    const stage = { ...state, models: [{ ...model, label: 'Stage model' }] }
+    const html = renderToStaticMarkup(createElement(ChatOptionsBar, { conversation: opencode, state: stage }))
+    expect(html).toContain('GLM Flash')
+    expect(html).not.toContain('Stage model')
+    expect(useAgentCatalog).toHaveBeenCalledWith('opencode', true, null, undefined, undefined)
+
+    // Until the catalog arrives, the stage's list stands in.
+    vi.mocked(useAgentCatalog).mockReturnValue(undefined)
+    expect(renderToStaticMarkup(createElement(ChatOptionsBar, { conversation: opencode, state: stage }))).toContain('Stage model')
   })
 
   it('takes live model choices only from the running agent', () => {
     const html = renderToStaticMarkup(createElement(ChatOptionsBar, { conversation: { ...conversation, sessionId: 'running' }, state }))
     expect(html).not.toContain('GLM Flash')
-    expect(useAgentCatalog).toHaveBeenCalledWith('zcode', false, null, undefined)
+    expect(useAgentCatalog).toHaveBeenCalledWith('zcode', false, null, undefined, undefined)
   })
 
   it('labels the selected default effort in the model picker', () => {
@@ -117,5 +136,79 @@ describe('a team member at work', () => {
     const html = renderToStaticMarkup(createElement(ChatOptionsBar, { conversation: member, state: working, permissionOnly: true }))
     expect(html).toContain('aria-label="权限模式：自动接受编辑"')
     expect(html).not.toContain('GLM Flash')
+  })
+})
+
+describe('speed tier', () => {
+  const tiers = [{ id: 'priority', name: 'Fast', description: '2x speed' }]
+
+  it('shows the default-following speed until Codex reports its tier', () => {
+    useCore.setState({
+      rpc: { ...createRpcClient(() => {}), features: ['chat-service-tier'], close() {}, closed: new Promise(() => {}) }
+    })
+    const sol = { ...model, id: 'sol', label: 'Sol', serviceTiers: tiers }
+    vi.mocked(useAgentCatalog).mockReturnValue({ models: [sol] })
+    const draft: Conversation = { ...conversation, agent: 'codex', chatOptions: { permissionMode: null, model: null, effort: null } }
+    const running = { ...draft, sessionId: 'session' }
+    const stage = { ...state, model: sol.id, models: [sol] }
+    const speedLabel = t('AgentProfiles.speed')
+    const followsDefault = `aria-label="${speedLabel}：${t('AgentProfiles.defaultSpeed')}"`
+
+    expect(renderToStaticMarkup(createElement(ChatOptionsBar, { conversation: draft, state: null }))).toContain(followsDefault)
+    expect(renderToStaticMarkup(createElement(ChatOptionsBar, { conversation: running, state: stage }))).toContain(followsDefault)
+    expect(renderToStaticMarkup(createElement(ChatOptionsBar, { conversation: running, state: { ...stage, serviceTier: 'priority' } }))).toContain(`aria-label="${speedLabel}：Fast"`)
+    expect(renderToStaticMarkup(createElement(ChatOptionsBar, { conversation: running, state: { ...stage, serviceTier: 'default' } }))).toContain(`aria-label="${speedLabel}：Standard"`)
+  })
+
+  it('offers Standard and the model’s tiers for Codex on its own account', () => {
+    expect(serviceTierOptions(true, 'codex', false, { serviceTiers: tiers })).toEqual([
+      { value: 'default', label: 'Standard' }, { value: 'priority', label: 'Fast', description: '2x speed' }])
+    expect(serviceTierOptions(true, 'codex', false, { serviceTiers: [] })).toEqual([{ value: 'default', label: 'Standard' }])
+  })
+
+  it('offers none on an older core, another agent, a provider or a model with no tiers', () => {
+    expect(serviceTierOptions(false, 'codex', false, { serviceTiers: tiers })).toBeNull()
+    expect(serviceTierOptions(true, 'claude', false, { serviceTiers: tiers })).toBeNull()
+    expect(serviceTierOptions(true, 'codex', true, { serviceTiers: tiers })).toBeNull()
+    expect(serviceTierOptions(true, 'codex', false, {})).toBeNull()
+  })
+})
+
+describe('installed-agent default models on stopped conversations', () => {
+  const models = [
+    { id: 'haiku', label: 'Claude Haiku', description: null, efforts: ['low'], isDefault: true },
+    { id: 'opus', label: 'Claude Opus', description: null, efforts: ['low', 'high'], isDefault: false }
+  ]
+  const unpicked: Conversation = {
+    ...conversation,
+    agent: 'claude',
+    chatOptions: { permissionMode: null, model: null, effort: null, account: null }
+  }
+
+  it('displays agentDefaultModels on own account, falls back only on authoritative catalogs, and isolates providers', () => {
+    const now = Date.now()
+    vi.mocked(useAgentCatalog).mockReturnValue({ models, source: 'probe', complete: true, observedAt: now })
+    useCore.setState({ chatSettings: { promptSuggestions: true, agentDefaultModels: { claude: { model: 'opus', effort: 'high' } } } })
+    const configured = renderToStaticMarkup(createElement(ChatOptionsBar, { conversation: unpicked, state: null }))
+    expect(configured).toContain('Claude Opus')
+    expect(configured).toContain('高')
+
+    // Authoritative catalog omitting the configured default falls back instead of showing the retired ID.
+    useCore.setState({ chatSettings: { promptSuggestions: true, agentDefaultModels: { claude: { model: 'retired', effort: 'high' } } } })
+    const retired = renderToStaticMarkup(createElement(ChatOptionsBar, { conversation: unpicked, state: null }))
+    expect(retired).not.toContain('retired')
+
+    // Non-authoritative (stage / incomplete) catalog preserves the configured default instead of silently switching.
+    vi.mocked(useAgentCatalog).mockReturnValue({ models, source: 'stage', complete: false, observedAt: now })
+    const preserved = renderToStaticMarkup(createElement(ChatOptionsBar, { conversation: unpicked, state: null }))
+    expect(preserved).toContain('retired')
+    expect(preserved).toContain('高')
+
+    // Provider routes ignore native agentDefaultModels.
+    vi.mocked(useAgentCatalog).mockReturnValue({ models, source: 'provider', complete: true })
+    useCore.setState({ chatSettings: { promptSuggestions: true, agentDefaultModels: { claude: { model: 'opus', effort: 'high' } } } })
+    const onProvider = renderToStaticMarkup(createElement(ChatOptionsBar, { conversation: { ...unpicked, modelProvider: '00000000-0000-4000-8000-000000000123' }, state: null }))
+    expect(onProvider).toContain('默认模型')
+    expect(onProvider).not.toContain('Claude Opus')
   })
 })

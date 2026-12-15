@@ -10,6 +10,7 @@ import { OMP_CONFIG_OVERLAY, ompCommand, ompExtensionConfig, ompSystemNote } fro
 import { ompDialect, ompMcpToolName } from './omp-dialect'
 import { OMP_CONFIG_ENV, ompReadyFile, writeOmpExtension } from './omp-extension'
 import { ompAgentDir } from './omp-mcp'
+import { prepareIsolatedHistoryHome } from '../isolated-history'
 import { OMP_MODES } from './omp-modes'
 
 // It loads its extensions as the session opens, which the first message waits for.
@@ -61,9 +62,10 @@ export const omp: AgentAdapter = {
       const note = ompSystemNote(launch)
       const noteFile = path.join(dir, 'omp-system.md')
       if (note) await writePrivateFile(noteFile, note)
+      const sessions = launch.isolatedHistory ? await prepareIsolatedHistoryHome(stage.sessionsRoot, 'omp') : null
       return {
         command,
-        args: ['--extension', extension, '--config', overlay, ...(note ? ['--append-system-prompt', noteFile] : [])],
+        args: ['--extension', extension, '--config', overlay, ...(note ? ['--append-system-prompt', noteFile] : []), ...(sessions ? ['--session-dir', sessions] : [])],
         env: { [OMP_CONFIG_ENV]: JSON.stringify(ompExtensionConfig(launch, ompReadyFile(stage))) }
       }
     },

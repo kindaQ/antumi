@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
-import { AGENT_CALL_TOOLS, TASK_CALL_TOOLS, agentQuestionMessage, DeliveredQuestion, type Conversation } from '@antumi/protocol'
+import { AGENT_CALL_TOOLS, TASK_CALL_TOOLS, agentQuestionMessage, DeliveredQuestion, type Conversation, type DelegationWriter } from '@antumi/protocol'
 import type { ConversationService } from './conversation-service'
 import { Rejection } from './rejection'
 
@@ -14,6 +14,8 @@ export type DelegationResultSource = {
   acknowledge(entries: DelegationEntry[]): void
   active(parentId: string): boolean
   writing(parentId: string): boolean
+  // Shared writers currently occupying directories that block automatic delivery to parentId.
+  writingBlockers?(parentId: string): DelegationWriter[]
 }
 const Batch = z.object({
   id: z.string(), parentId: z.string(), entries: z.array(Entry), text: z.string(),
@@ -24,7 +26,7 @@ type Batch = z.infer<typeof Batch>
 type Chats = Pick<ConversationService, 'get' | 'turnOver' | 'capacityAvailable' | 'resumeDelegation' | 'send' | 'delegationReceipt' | 'agentIdle' | 'awaitingMessage' | 'stop'>
 
 const RETRY_DELAYS = [2_000, 10_000, 30_000] as const
-const WAIT_FOR_CHANGE = new Set(['chat-busy', 'chat-starting', 'conversation-running', 'agent-call-writing', 'agent-capacity', 'core-stopping'])
+const WAIT_FOR_CHANGE = new Set(['chat-busy', 'chat-starting', 'provider-route-busy', 'conversation-running', 'agent-call-writing', 'agent-capacity', 'core-stopping'])
 
 // A member's question goes to the caller in a message of its own kind, apart from results.
 const QUESTION_SOURCE = 'agent-question'
@@ -69,6 +71,7 @@ export class DelegationDeliveryService {
   private closed = false
   private wake: { at: number; timer: ReturnType<typeof setTimeout> } | null = null
   private held: (parentId: string) => boolean = () => false
+  private readonly waiting = new Map<string, NonNullable<Conversation['delegationWaiting']>>()
   constructor(file: string, private readonly chats: Chats, private readonly changed: (id: string) => void = () => {}, private readonly now = Date.now) {
     this.db = new DatabaseSync(file)
     this.db.exec('PRAGMA journal_mode = WAL')
@@ -86,10 +89,21 @@ export class DelegationDeliveryService {
     }).catch((error: unknown) => console.error('[antumi-core] delegation delivery failed', error))
   }
 
+  // Results exist before a delivery batch is created, even while the caller is stopped.
+  hasPending(id: string): boolean {
+    for (const source of this.sources.values()) if (source.pending(id).length) return true
+    return false
+  }
+
   status(id: string): Conversation['delegationDelivery'] {
     if (this.closed) return null
     const batch = this.firstBatch(id)
     return batch?.blocked ? { batchId: batch.id, callIds: batch.entries.map((entry) => entry.key), state: batch.blocked, reason: batch.reason } : null
+  }
+
+  waitingStatus(id: string): Conversation['delegationWaiting'] {
+    if (this.closed) return null
+    return this.waiting.get(id) ?? null
   }
 
   async resolve(id: string, batchId: string, action: 'retry' | 'markHandled'): Promise<void> {
@@ -113,6 +127,7 @@ export class DelegationDeliveryService {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
+    this.waiting.clear()
     clearTimeout(this.wake?.timer)
     await this.chain
     this.db.close()
@@ -139,6 +154,7 @@ export class DelegationDeliveryService {
     const sources = [...this.sources.values()]
     const parents = new Set(sources.flatMap((source) => source.parents()))
     for (const row of this.db.prepare('SELECT DISTINCT parent_id FROM delegation_deliveries WHERE sent = 0').all()) parents.add(String(row.parent_id))
+    for (const parentId of this.waiting.keys()) parents.add(parentId)
     for (const parentId of parents) {
       if (this.closed) return
       try { await this.deliver(parentId, sources) } catch (error) {
@@ -151,10 +167,11 @@ export class DelegationDeliveryService {
     let parent: Conversation
     try { parent = this.chats.get(parentId) } catch (error) {
       if (!(error instanceof Rejection && error.reason === 'conversation-not-found')) throw error
+      this.waiting.delete(parentId)
       this.db.prepare('DELETE FROM delegation_deliveries WHERE parent_id = ?').run(parentId)
       return
     }
-    if (this.held(parentId)) return
+    if (this.held(parentId)) { this.clearWaiting(parentId); return }
     const saved = this.firstBatch(parentId)
     if (saved?.retryAt != null && saved.retryAt > this.now()) {
       this.wakeAt(saved.retryAt)
@@ -163,10 +180,12 @@ export class DelegationDeliveryService {
     if (saved) {
       const receipt = this.chats.delegationReceipt(parentId, refOf(saved.entries))
       if (receipt === 'submitted' && saved.blocked !== 'paused') {
+        this.clearWaiting(parentId)
         await this.attempt(saved, () => this.acknowledge(saved, sources))
         return
       }
       if (receipt === 'uncertain' || (saved.blocked === 'uncertain' && receipt !== 'undelivered')) {
+        this.clearWaiting(parentId)
         const entries = sources.flatMap((source) => source.pending(parentId))
         if (!stillPending(saved, entries).length) {
           this.remove(saved)
@@ -175,24 +194,35 @@ export class DelegationDeliveryService {
         return
       }
     }
-    if (parent.archivedAt != null || midTurn(parent, (id) => this.chats.turnOver(id)) ||
-      sources.some((source) => source.writing(parentId))) return
+    if (parent.archivedAt != null || midTurn(parent, (id) => this.chats.turnOver(id))) {
+      this.clearWaiting(parentId)
+      return
+    }
 
     const entries = sources.flatMap((source) => source.pending(parentId))
     if (!saved && !entries.length) {
+      this.clearWaiting(parentId)
       // One woken for a message keeps its agent until that message's turn is over.
-      if (parent.sessionId && sources.some((source) => source.active(parentId)) && this.chats.agentIdle(parentId) &&
+      if (!sources.some((source) => source.writing(parentId)) && parent.sessionId && sources.some((source) => source.active(parentId)) && this.chats.agentIdle(parentId) &&
         !this.chats.awaitingMessage(parentId)) await this.chats.stop(parentId)
       return
     }
     // One kind to a message, questions first: a member waits on them.
     const pending = saved ? stillPending(saved, entries) : entries.some(asks) ? entries.filter(asks) : entries
     if (!pending.length && saved) {
+      this.clearWaiting(parentId)
       this.remove(saved)
       this.tick()
       return
     }
-    if (saved?.blocked === 'paused' || !this.chats.capacityAvailable(parent.agent, parentId)) return
+    if (saved?.blocked === 'paused') { this.clearWaiting(parentId); return }
+    const writers = sources.flatMap((source) => source.writingBlockers?.(parentId) ?? [])
+    if (writers.length > 0 || sources.some((source) => source.writing(parentId))) {
+      this.setWaiting(parentId, { callIds: pending.map((entry) => entry.key), reason: 'agent-call-writing', writers })
+      return
+    }
+    this.clearWaiting(parentId)
+    if (!this.chats.capacityAvailable(parent.agent, parentId)) return
     const batch = saved
       ? { ...saved, entries: pending, text: textOf(pending), blocked: null }
       : Batch.parse({ id: randomUUID(), parentId, entries: pending, text: textOf(pending) })
@@ -247,6 +277,17 @@ export class DelegationDeliveryService {
       if (pending.length) source.acknowledge(pending)
     }
     this.remove(batch)
+  }
+
+  private setWaiting(parentId: string, next: NonNullable<Conversation['delegationWaiting']>): void {
+    const prev = this.waiting.get(parentId)
+    if (prev && JSON.stringify(prev) === JSON.stringify(next)) return
+    this.waiting.set(parentId, next)
+    this.changed(parentId)
+  }
+
+  private clearWaiting(parentId: string): void {
+    if (this.waiting.delete(parentId)) this.changed(parentId)
   }
 
   private remove(batch: Batch): void {

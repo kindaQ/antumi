@@ -89,6 +89,17 @@ describe('squad read-only warnings', () => {
     useCore.setState({ rpc, tasks: { [pending.id]: pending }, selectedSquadId: squad.id })
   })
 
+  it('offers execution without another planning round when retrying an approved team plan', () => {
+    const retry = Task.parse({ ...pending, squadId: squad.id, conversationId: id(7), plan: {
+      markdown: '# Ready', agent: 'claude', stageId: id(11), requestId: 'leader-plan', approved: true, createdAt: 1
+    } })
+    useCore.setState({ squads: { [squad.id]: squad }, squadPlan: null })
+    const launch = renderToStaticMarkup(createElement(SquadLaunchDialog, { task: retry, onSingle: () => {} }))
+    expect(launch).not.toContain('name="squad-launch-way"')
+    expect(submit(launch)).toBeDefined()
+    expect(submit(launch)).not.toContain('disabled')
+  })
+
   it.each([[id(1), '队长「Lead」'], [id(3), '只读成员「Review」']] as const)('blocks a legacy read-only assignment in the launch dialog and team overview', (memberId, label) => {
     const saved = { ...squad, members: members(['claude']).map((member) => member.id === memberId ? { ...member, agent: linkedRole.agent } : member) }
     useCore.setState({ squads: { [squad.id]: saved }, error: 'Earlier error' })
@@ -180,6 +191,40 @@ describe('development squad user paths', () => {
     expect(panel).toContain('等你回答')
     expect(panel).toContain('看会话')
     expect(panel).toContain('Implement export')
+  })
+  it('offers model changes for the lead and members of a live run only on a supporting core', () => {
+    const rpc: RpcConnection = { ...createRpcClient(() => {}), features: ['squads'], close() {}, closed: new Promise(() => {}) }
+    const panel = (state: SquadRun['state']) => renderToStaticMarkup(createElement(SquadWorkPanel, { runs: [{ ...run, state }], onConversation: () => {} }))
+    useCore.setState({ rpc })
+    expect(panel('running')).not.toContain('更换模型')
+    useCore.setState({ rpc: { ...rpc, features: ['squads', 'squad-member-model-switch'] } })
+    expect(panel('running')).toContain('为Lead更换本任务使用的模型')
+    expect(panel('paused')).toContain('为Build更换本任务使用的模型')
+    expect(panel('review')).not.toContain('更换模型')
+    expect(panel('cancelled')).not.toContain('更换模型')
+  })
+  it('shows agentDefaultModels for unpicked squad run members on own account and isolates providers', () => {
+    const rpc: RpcConnection = { ...createRpcClient(() => {}), features: ['squads', 'squad-member-model-switch'], close: () => {}, closed: new Promise(() => {}) }
+    const routedSquad = Squad.parse({
+      ...squad,
+      members: [
+        { id: id(1), name: 'Lead', agent: 'claude', capability: 'readOnly' },
+        { id: id(2), name: 'Build', agent: 'codex', capability: 'develop', role: 'implement and test', modelProvider: 'gw' }
+      ]
+    })
+    useCore.setState({
+      rpc,
+      chatSettings: {
+        promptSuggestions: true,
+        agentDefaultModels: {
+          claude: { model: 'opus', effort: 'high' },
+          codex: { model: 'gpt-6.3-astra', effort: 'low' }
+        }
+      }
+    })
+    const html = renderToStaticMarkup(createElement(SquadWorkPanel, { runs: [{ ...run, squad: routedSquad }], onConversation: () => {} }))
+    expect(html).toContain('opus · 高')
+    expect(html).not.toContain('gpt-6.3-astra')
   })
   it('routes member approvals to the task and opens the exact member conversation', () => {
     const snapshot = { tasks: { [task.id]: task }, conversations: { [conversation.id]: conversation }, squadRuns: { [run.id]: run }, unseen: {} }

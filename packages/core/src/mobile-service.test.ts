@@ -49,7 +49,7 @@ describe('MobileService', () => {
   let dir: string
   let tasks: TaskStore
   let store: MobileStore
-  let posts: { url: string; body: string; click: string | null }[]
+  let posts: { url: string; body: string; click: string | null; priority: string }[]
   let pushes: { endpoint: string; headers: Record<string, string>; body: Uint8Array }[]
   let pushStatus: number | Promise<number>
   let harmony: { token: string; notice: HarmonyNotice }[]
@@ -80,7 +80,7 @@ describe('MobileService', () => {
     }
     service = new MobileService(store, {
       dir: path.join(dir, 'mobile'), connections: () => [], changed() {}, launch,
-      addresses: async () => ['192.168.1.2'], post: async (url, body, click) => { posts.push({ url, body, click }) },
+      addresses: async () => ['192.168.1.2'], post: async (url, body, click, priority) => { posts.push({ url, body, click, priority }) },
       webPush: async (endpoint, headers, body) => { pushes.push({ endpoint, headers, body }); return pushStatus },
       harmonyPush: async (token, notice) => { harmony.push({ token, notice }); return harmonyAnswer },
       turnReply: (conversationId, turn) => replies[`${conversationId}/${turn.stageId}/${turn.id}`] ?? '',
@@ -208,6 +208,62 @@ describe('MobileService', () => {
     expect(service.status().bridge).toBeNull()
   })
 
+  it('hands the gateway the bridge\'s code until the bridge has let the computer in with it, and forgets it with the bridge', async () => {
+    await service.start('ws://127.0.0.1:1/?token=t')
+    await service.setEnabled(true)
+    await new Promise((resolve) => setImmediate(resolve))
+    const code = 'c'.repeat(43)
+    const told = () => {
+      const last = sent.filter((message) => message.type === 'bridge').at(-1)
+      return last?.type === 'bridge' ? last.bridge : undefined
+    }
+    await service.setBridge('8.159.153.95', { code })
+    expect(told()).toMatchObject({ address: '8.159.153.95', code })
+    fromGateway({ type: 'bridge', state: 'connected', error: null, used: { code } })
+    await vi.waitFor(() => expect(told()?.code).toBeUndefined())
+    expect(told()).toMatchObject({ address: '8.159.153.95' })
+    await service.setBridge('8.159.153.95', { code })
+    await service.removeBridge()
+    await service.setBridge('8.159.153.95')
+    expect(told()?.code).toBeUndefined()
+  })
+
+  it('keeps the grant the gateway hears, hands it back at the next start, and drops it with the address', async () => {
+    await service.start('ws://127.0.0.1:1/?token=t')
+    await service.setBridge('8.159.153.95')
+    await service.setEnabled(true)
+    expect(sent.filter((message) => message.type === 'bridgeNodes' || message.type === 'bridgeGrant')).toEqual([
+      { type: 'bridgeNodes', enabled: true }, { type: 'bridgeGrant', grant: null }
+    ])
+    const grant = { pass: 'p.q', exp: Date.now() + 3_600_000, nodes: [{ address: 'node.example.com', name: 'Tokyo' }] }
+    fromGateway({ type: 'bridgeGrant', grant })
+    await vi.waitFor(() => expect(service.status().bridge?.nodes).toEqual([{ address: 'node.example.com', name: 'Tokyo', state: 'off' }]))
+    fromGateway({ type: 'bridgeNodes', nodes: [{ address: 'node.example.com', name: 'Tokyo', state: 'connected', error: null }] })
+    expect(service.status().bridge?.nodes).toEqual([{ address: 'node.example.com', name: 'Tokyo', state: 'connected' }])
+    expect(await service.setBridgeNodes(false)).toMatchObject({ bridge: { nodesEnabled: false, nodes: [{ state: 'off' }] } })
+    expect(sent.at(-1)).toEqual({ type: 'bridgeNodes', enabled: false })
+    await service.setEnabled(false)
+    sent.length = 0
+    await service.setEnabled(true)
+    expect(sent.filter((message) => message.type === 'bridgeNodes' || message.type === 'bridgeGrant')).toEqual([
+      { type: 'bridgeNodes', enabled: false }, { type: 'bridgeGrant', grant }
+    ])
+    await service.setBridge('8.8.8.8')
+    expect(sent.at(-1)).toEqual({ type: 'bridgeGrant', grant: null })
+    expect(service.status().bridge?.nodes).toBeUndefined()
+  })
+
+  it('drops the grant at once when its home bridge has removed the computer', async () => {
+    await service.start('ws://127.0.0.1:1/?token=t')
+    await service.setBridge('8.159.153.95')
+    await service.setEnabled(true)
+    fromGateway({ type: 'bridgeGrant', grant: { pass: 'p.q', exp: Date.now() + 3_600_000, nodes: [{ address: 'node.example.com' }] } })
+    await vi.waitFor(() => expect(service.status().bridge?.nodes).toHaveLength(1))
+    fromGateway({ type: 'bridge', state: 'failed', error: 'removed' })
+    expect(sent.at(-1)).toEqual({ type: 'bridgeGrant', grant: null })
+    await vi.waitFor(() => expect(service.status().bridge?.nodes).toBeUndefined())
+  })
+
   it('pushes only that something happened, once, and only with an address set', () => {
     const idle = conversation({ turn: 'running' })
     const waiting = conversation({ turn: 'awaiting', request: { requestId: 'r1', kind: 'approval', tool: 'Bash', title: 'rm -rf build', decisions: ['allow', 'deny'], open: 1 } })
@@ -219,7 +275,7 @@ describe('MobileService', () => {
     service.conversationChanged(waiting, () => false)
     service.conversationChanged(idle, () => false)
     service.conversationChanged(waiting, () => false)
-    expect(posts).toEqual([{ url: 'https://ntfy.sh/antumi-test', body: '有会话在等你确认或回答', click: null }])
+    expect(posts).toEqual([{ url: 'https://ntfy.sh/antumi-test', body: '有会话在等你确认或回答', click: null, priority: 'high' }])
     expect(posts[0]!.body).not.toContain('rm -rf')
   })
 
@@ -247,6 +303,26 @@ describe('MobileService', () => {
       service.conversationChanged(state, () => false)
     }
     expect(posts.map((post) => post.body)).toEqual(['有会话本轮结束了', '有会话本轮结束了'])
+    expect(posts.map((post) => post.priority)).toEqual(['default', 'default'])
+  })
+
+  it('asks ntfy to pop up what waits for the user and leaves a finished turn quiet', async () => {
+    const calls: Record<string, string>[] = []
+    vi.stubGlobal('fetch', async (_url: string | URL | Request, init?: RequestInit) => {
+      calls.push(Object.fromEntries(new Headers(init?.headers).entries()))
+      return new Response('', { status: 200 })
+    })
+    try {
+      const direct = new MobileService(store, { dir: path.join(dir, 'direct'), connections: () => [], changed() {}, addresses: async () => ['192.168.1.2'] })
+      direct.setPushUrl('https://ntfy.sh/antumi-test')
+      direct.conversationChanged(conversation({ turn: 'running' }), () => false)
+      direct.conversationChanged(conversation({ turn: 'awaiting', request: { requestId: 'r1', kind: 'approval', tool: 'Bash', title: 'rm -rf build', decisions: ['allow', 'deny'], open: 1 } }), () => false)
+      direct.conversationChanged(conversation({ turn: 'idle' }, { lastTurn: { stageId: 's', id: 't1', state: 'completed' } }), () => false)
+      await vi.waitFor(() => expect(calls).toHaveLength(2))
+      expect(calls.map((headers) => headers['x-priority'])).toEqual(['high', 'default'])
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('pushes the title, encrypted, to a phone\'s own endpoint, until it is gone', async () => {
@@ -384,6 +460,7 @@ describe('MobileService', () => {
       rejected.mockRestore()
     }
     expect(posts.map((post) => post.body)).toEqual(['有会话的 Agent 意外退出了'])
+    expect(posts.map((post) => post.priority)).toEqual(['high'])
     expect(harmony).toHaveLength(1)
 
     service.setPush(phone('new'), receivers.get('new')!.subscription)
@@ -510,5 +587,6 @@ describe('MobileService', () => {
     service.setPushUrl('https://ntfy.sh/antumi-test')
     service.seed([conversation({ turn: 'awaiting', request: { requestId: 'r2', kind: 'question', tool: null, title: 'Which?', decisions: [], open: 1 } }), conversation({ turn: 'idle' }, { id: '22222222-2222-4222-8222-222222222222' })])
     expect(posts.map((post) => post.body)).toEqual(['有会话在等你确认或回答'])
+    expect(posts.map((post) => post.priority)).toEqual(['high'])
   })
 })

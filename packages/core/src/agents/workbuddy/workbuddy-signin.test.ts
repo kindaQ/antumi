@@ -1,7 +1,8 @@
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
-import { beginSignIn, completeSignIn, renewSession, renewalDue, sessionEnded, SignInError, SignInGone, clientHeaders, type SignInSite, type Session } from './workbuddy-signin'
+import { renewalDue, sessionEnded, SignInError, SignInGone, type Session } from '../browser-sign-in'
+import { beginSignIn, completeSignIn, renewSession, clientHeaders, type SignInSite } from './workbuddy-signin'
 
 // WorkBuddy's plugin sign-in as its own client does it (device code: ask for a state, the user signs in in the browser, the client
 // asks for the token by that state). Served here by a local stand-in: no account, no network to Tencent. None of this has been

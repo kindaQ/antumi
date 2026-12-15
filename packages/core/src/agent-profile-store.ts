@@ -23,9 +23,13 @@ export class AgentProfileStore {
     return profile
   }
   // groupId: where a new profile goes. Fields hold no group, so saving one keeps whatever it is in.
-  save(fields: AgentProfileFields, id?: string, groupId: string | null = null): AgentProfile {
+  // createWithId: the id is the one the caller wants for a profile nothing was saved under.
+  save(fields: AgentProfileFields, id?: string, groupId: string | null = null, options: { createWithId?: boolean } = {}): AgentProfile {
     const at = this.now()
-    const profile = AgentProfile.parse({ ...(id ? this.get(id) : { id: randomUUID(), archivedAt: null, createdAt: at, groupId }), ...AgentProfileFields.parse(fields), updatedAt: at })
+    const base = id
+      ? (options.createWithId ? this.find(id) : null) ?? (options.createWithId ? { id, archivedAt: null, createdAt: at, groupId } : this.get(id))
+      : { id: randomUUID(), archivedAt: null, createdAt: at, groupId }
+    const profile = AgentProfile.parse({ ...base, ...AgentProfileFields.parse(fields), updatedAt: at })
     this.write(profile)
     return profile
   }
@@ -97,6 +101,21 @@ export class AgentProfileStore {
   calls(parentId?: string): AgentCall[] {
     const rows = parentId ? this.db.prepare('SELECT data FROM agent_calls WHERE parent_id = ? ORDER BY rowid').all(parentId)
       : this.db.prepare('SELECT data FROM agent_calls ORDER BY rowid').all()
+    return rows.map((row) => AgentCall.parse(JSON.parse(String(row.data))))
+  }
+  // Callers with a call still open or a result not yet delivered, in the order they first called:
+  // what scheduling walks, read without parsing finished history.
+  pendingParents(): string[] {
+    const rows = this.db.prepare(
+      `SELECT parent_id FROM agent_calls WHERE json_extract(data, '$.state') IN ('queued', 'starting', 'running', 'awaiting')
+        OR json_extract(data, '$.delivered') = 0 GROUP BY parent_id ORDER BY MIN(rowid)`
+    ).all()
+    return rows.map((row) => String(row.parent_id))
+  }
+  underwayCalls(): AgentCall[] {
+    const rows = this.db.prepare(
+      `SELECT data FROM agent_calls WHERE json_extract(data, '$.state') IN ('starting', 'running', 'awaiting') ORDER BY rowid`
+    ).all()
     return rows.map((row) => AgentCall.parse(JSON.parse(String(row.data))))
   }
   call(id: string): AgentCall {

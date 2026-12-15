@@ -1,7 +1,7 @@
 import { SupportActions } from './ContactAuthor'
 import { getLocale, localized, t, tr } from '../i18n'
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { ChatDecision } from '@antumi/protocol'
+import { RpcError, type ChatDecision } from '@antumi/protocol'
 import { quickApproval, type ActionableItem } from '../attention'
 import {
   openAttentionItem, perform, refreshAttentionSummaries, selectConversation, selectTask, setConversationInspectorOpen,
@@ -11,17 +11,22 @@ import {
 import { DashboardPanel } from './DashboardPanel'
 import { Segmented } from './SettingsControls'
 import { addQuote } from '../chat-quotes'
-import { useAllTodos, useTodoOverviewShown } from '../conversation-todos'
-import { overviewTodos, type TodoEntry, type TodoLine } from '../overview-todos'
+import { getAllTodos, receiveTodos, useAllTodos, useTodoOverviewShown } from '../conversation-todos'
+import {
+  classifyBatchFailures, completeOverviewTodos, filterOverviewTodos, groupTodosByProject, overviewTodos,
+  pruneTodoSelection, selectableTodoTargets, selectedConversationCount, todoKey,
+  type TodoCheckOutcome, type TodoEntry, type TodoGrouping, type TodoLine, type TodoOwnerFilter, type TodoProjectGroup
+} from '../overview-todos'
 import { agentLabel, agoText, chatDayAndTime, timeOfDay } from '../labels'
 import { laterByDay, waitBreakdown, type OverviewRow } from '../overview'
 import { markRoutineAllSeen, runRoutineNow } from '../routines'
 import { rescheduleRun, runScheduleNow, scheduleTime } from '../schedules'
-import { primaryProjectName } from './ProjectPicker'
+import { primaryProjectName, projectName } from './ProjectPicker'
+import { ProjectIcon } from './ProjectIcon'
 import { conversationActivity, latestSquadRun, taskActivity, type WorkActivity } from '../work-activity'
 import { SchedulePicker } from './SchedulePicker'
 import { WorkingSummary } from './WorkingSummary'
-import { AgentIcon, BoardIcon, ChatIcon, ClockIcon, RefreshIcon, SquadIcon } from './icons'
+import { AgentIcon, BoardIcon, ChatIcon, ClockIcon, FolderIcon, RefreshIcon, SquadIcon } from './icons'
 import { ResumableSessionList, resumableSummary } from './ResumableSessions'
 import { canResume, resumableSessions } from '../resumable-sessions'
 import { useExternalSessionsWhen } from '../external-sessions'
@@ -240,10 +245,14 @@ function Timeline({ rows, time, next }: { rows: OverviewRow[]; time: (row: Overv
   return <ol className="overview-timeline">{rows.map((row) => <TimelineItem key={row.key} row={row} time={time(row)} next={row.key === next} />)}</ol>
 }
 
-function Panel({ title, count, children }: { title: string; count: number; children: ReactNode }) {
+function Panel({ title, count, actions, children }: { title: string; count: number; actions?: ReactNode; children: ReactNode }) {
   return (
     <section className="overview-panel" aria-label={title}>
-      <header><h3>{title}</h3><span className="overview-count">{count}</span></header>
+      <header>
+        <h3>{title}</h3>
+        <span className="overview-count">{count}</span>
+        {actions && <div className="overview-panel-actions">{actions}</div>}
+      </header>
       {children}
     </section>
   )
@@ -270,52 +279,160 @@ function openTodos(entry: TodoEntry): void {
 // Items checked off on this visit to the overview, kept on show (done) until the user leaves it.
 const KeepChecked = createContext<(itemId: string) => void>(() => {})
 
+type TodoBatchControl = {
+  active: boolean
+  busy: boolean
+  selected: ReadonlySet<string>
+  toggle: (key: string) => void
+  toggleMany: (keys: readonly string[], checked: boolean) => void
+}
+
 // One item: checked off here as in its conversation, and unchecked again while it is still on show;
-// one its agent can take on is handed to it as the to-dos panel does, a quote waiting in that chat's
-// input for the user to send.
-function TodoLineView({ entry, line }: { entry: TodoEntry; line: TodoLine }) {
+// in batch mode, selects the item instead of submitting immediately. One its agent can take on is
+// handed to it as the to-dos panel does, a quote waiting in that chat's input for the user to send.
+function TodoLineView({ entry, line, batch, showSource = false }: { entry: TodoEntry; line: TodoLine; batch: TodoBatchControl; showSource?: boolean }) {
   const [busy, setBusy] = useState(false)
   const keep = useContext(KeepChecked)
   const { done } = line.item
+  const itemKey = todoKey(entry.conversationId, line.groupId, line.item.id)
+  const picked = batch.active && !done && batch.selected.has(itemKey)
   const check = async () => {
+    if (busy) return
     setBusy(true)
-    keep(line.item.id)
-    await perform((rpc) => rpc.call('todos.check', { id: entry.conversationId, groupId: line.groupId, itemId: line.item.id, done: !done }))
+    keep(itemKey)
+    const groups = await perform((rpc) => rpc.call('todos.check', { id: entry.conversationId, groupId: line.groupId, itemId: line.item.id, done: !done }))
+    if (groups) receiveTodos(entry.conversationId, groups)
     setBusy(false)
   }
+  const checkboxLabel = batch.active
+    ? showSource
+      ? picked ? t('OverviewView.deselectTodoItemFromSource', { value1: line.item.text, value2: entry.title }) : t('OverviewView.selectTodoItemFromSource', { value1: line.item.text, value2: entry.title })
+      : picked ? t('OverviewView.deselectTodoItem', { value1: line.item.text }) : t('OverviewView.selectTodoItem', { value1: line.item.text })
+    : showSource
+      ? done ? t('OverviewView.markIncompleteFromSource', { value1: line.item.text, value2: entry.title }) : t('OverviewView.completeTodoItemFromSource', { value1: line.item.text, value2: entry.title })
+      : `${done ? t('OverviewView.markIncomplete') : t('ChatSubagents.done')}：${line.item.text}`
+  const agentAction = !batch.active && line.item.owner === 'agent' && !done && (
+    <span className="overview-actions overview-secondary">
+      <button type="button" className="button ghost" aria-label={t('OverviewView.assignToAgent_1297', { value1: line.item.text })} data-tooltip={t('OverviewView.openConversationAndPutThisInTheComposer')}
+        onClick={() => {
+          addQuote(entry.conversationId, null, line.item.text, t('OverviewView.pleaseHandleThisToDoAndMarkIt'))
+          openTodos(entry)
+        }}>{t('OverviewView.assignToAgent')}</button>
+    </span>
+  )
   return (
-    <li className="overview-todo-line" data-owner={line.item.owner} data-done={done || undefined}>
-      <input type="checkbox" checked={done} disabled={busy} aria-label={`${done ? t('OverviewView.markIncomplete') : t('ChatSubagents.done')}：${line.item.text}`} onChange={() => void check()} />
-      <span className="overview-todo-text">{line.item.text}</span>
-      <span className="overview-todo-group">{line.group}{line.note ? ` · ${line.note}` : ''}</span>
-      {line.item.owner === 'agent' && !done && <span className="overview-actions overview-secondary">
-        <button type="button" className="button ghost" aria-label={t('OverviewView.assignToAgent_1297', { value1: line.item.text })} data-tooltip={t('OverviewView.openConversationAndPutThisInTheComposer')}
-          onClick={() => {
-            addQuote(entry.conversationId, null, line.item.text, t('OverviewView.pleaseHandleThisToDoAndMarkIt'))
-            openTodos(entry)
-          }}>{t('OverviewView.assignToAgent')}</button>
-      </span>}
+    <li className={showSource ? 'overview-todo-line overview-todo-line-sourced' : 'overview-todo-line'} data-owner={line.item.owner} data-done={done || undefined} data-selected={picked || undefined}>
+      <input
+        type="checkbox"
+        checked={batch.active ? picked : done}
+        disabled={batch.active ? done || batch.busy : busy}
+        aria-label={checkboxLabel}
+        onChange={batch.active ? () => batch.toggle(itemKey) : () => void check()}
+      />
+      {showSource ? (
+        <div className="overview-todo-body">
+          <span className="overview-todo-text">{line.item.text}</span>
+          <div className="overview-todo-source-row">
+            <button
+              type="button"
+              className="overview-todo-source"
+              aria-label={t('OverviewView.openSourceConversation', { value1: entry.title })}
+              title={t('OverviewView.openSourceConversation', { value1: entry.title })}
+              onClick={() => openTodos(entry)}
+            >
+              <span className="overview-todo-source-icon" aria-hidden="true"><AgentIcon agent={entry.agent} /></span>
+              <span>{entry.title}</span>
+            </button>
+            <span className="overview-todo-group">{line.group}{line.note ? ` · ${line.note}` : ''}</span>
+          </div>
+        </div>
+      ) : (
+        <>
+          <span className="overview-todo-text">{line.item.text}</span>
+          <span className="overview-todo-group">{line.group}{line.note ? ` · ${line.note}` : ''}</span>
+        </>
+      )}
+      {agentAction}
     </li>
   )
 }
 
 const SHOWN_TODOS = 3
+const SHOWN_PROJECT_TODOS = 8
 const SHOWN_TODO_CONVERSATIONS = 6
+const SHOWN_TODO_PROJECTS = 6
 
-function TodoEntryView({ entry, now }: { entry: TodoEntry; now: number }) {
+function TodoGroupCheckbox({ label, openKeys, batch }: { label: string; openKeys: readonly string[]; batch: TodoBatchControl }) {
+  const picked = openKeys.filter((key) => batch.selected.has(key)).length
+  const all = openKeys.length > 0 && picked === openKeys.length
+  const partial = picked > 0 && !all
+  return (
+    <input
+      type="checkbox"
+      className="overview-todo-group-check"
+      checked={all}
+      disabled={openKeys.length === 0 || batch.busy}
+      aria-label={all ? t('OverviewView.deselectGroupTodos', { value1: label }) : t('OverviewView.selectGroupTodos', { value1: label })}
+      ref={(box) => { if (box) box.indeterminate = partial }}
+      onChange={() => batch.toggleMany(openKeys, !all)}
+    />
+  )
+}
+
+function TodoEntryView({ entry, now, batch, expanded, onToggleExpand }: { entry: TodoEntry; now: number; batch: TodoBatchControl; expanded: boolean; onToggleExpand: () => void }) {
+  const openKeys = entry.lines.filter((line) => !line.item.done).map((line) => todoKey(entry.conversationId, line.groupId, line.item.id))
+  const shown = batch.active && expanded ? entry.lines : entry.lines.slice(0, SHOWN_TODOS)
   const more = entry.lines.length - SHOWN_TODOS
   return (
     <li className="overview-todo">
-      <button type="button" className="overview-todo-head" onClick={() => openTodos(entry)}>
-        <span className="overview-avatar" aria-hidden="true"><AgentIcon agent={entry.agent} /></span>
-        <span className="overview-todo-title">{entry.title}</span>
-        <span className="overview-count">{entry.mine + entry.agents > 0 ? t('OverviewView.items', { value1: entry.mine + entry.agents }) : t('OverviewView.allDone')}</span>
-        {entry.stale && <span className="overview-badge" title={chatDayAndTime(entry.updatedAt)}>{tr('OverviewView.inactiveForDays', { value1: Math.floor((now - entry.updatedAt) / 86_400_000) })}</span>}
-      </button>
+      <div className="overview-todo-head-row">
+        {batch.active && <TodoGroupCheckbox label={entry.title} openKeys={openKeys} batch={batch} />}
+        <button type="button" className="overview-todo-head" onClick={() => openTodos(entry)}>
+          <span className="overview-avatar" aria-hidden="true"><AgentIcon agent={entry.agent} /></span>
+          <span className="overview-todo-title">{entry.title}</span>
+          <span className="overview-count">{entry.mine + entry.agents > 0 ? t('OverviewView.items', { value1: entry.mine + entry.agents }) : t('OverviewView.allDone')}</span>
+          {entry.stale && <span className="overview-badge" title={chatDayAndTime(entry.updatedAt)}>{tr('OverviewView.inactiveForDays', { value1: Math.floor((now - entry.updatedAt) / 86_400_000) })}</span>}
+        </button>
+      </div>
       <ul className="overview-todo-lines">
-        {entry.lines.slice(0, SHOWN_TODOS).map((line) => <TodoLineView key={line.item.id} entry={entry} line={line} />)}
+        {shown.map((line) => <TodoLineView key={todoKey(entry.conversationId, line.groupId, line.item.id)} entry={entry} line={line} batch={batch} />)}
       </ul>
-      {more > 0 && <button type="button" className="link-button overview-todo-more" onClick={() => openTodos(entry)}>{tr('OverviewView.more_1303', { more: more })}</button>}
+      {more > 0 && (batch.active
+        ? <button type="button" className="link-button overview-todo-more" onClick={onToggleExpand}>{expanded ? t('OverviewView.collapseItems') : t('OverviewView.expandRemainingItems', { value1: more })}</button>
+        : <button type="button" className="link-button overview-todo-more" onClick={() => openTodos(entry)}>{tr('OverviewView.more_1303', { more: more })}</button>)}
+    </li>
+  )
+}
+
+function TodoProjectGroupView({ group, now, batch, expanded, onToggleExpand }: { group: TodoProjectGroup; now: number; batch: TodoBatchControl; expanded: boolean; onToggleExpand: () => void }) {
+  const label = group.projectPath ? projectName(group.projectPath) : t('ProjectPicker.noProject')
+  const openCount = group.mine + group.agents
+  const openKeys = group.items.filter((item) => !item.line.item.done).map((item) => item.key)
+  const shown = expanded ? group.items : group.items.slice(0, SHOWN_PROJECT_TODOS)
+  const more = group.items.length - SHOWN_PROJECT_TODOS
+  return (
+    <li className="overview-todo overview-todo-project">
+      <div className="overview-todo-head-row">
+        {batch.active && <TodoGroupCheckbox label={label} openKeys={openKeys} batch={batch} />}
+        <div className="overview-todo-project-head">
+          <span className="overview-todo-project-mark" aria-hidden="true">
+            {group.projectPath ? <ProjectIcon path={group.projectPath} /> : <FolderIcon />}
+          </span>
+          <span className="overview-todo-title" title={group.projectPath ?? undefined}>{label}</span>
+          <span className="overview-count">
+            {t('OverviewView.fromConversations', { value1: group.conversationCount })} · {openCount > 0 ? t('OverviewView.items', { value1: openCount }) : t('OverviewView.allDone')}
+          </span>
+          {group.stale && <span className="overview-badge" title={chatDayAndTime(group.updatedAt)}>{tr('OverviewView.inactiveForDays', { value1: Math.floor((now - group.updatedAt) / 86_400_000) })}</span>}
+        </div>
+      </div>
+      <ul className="overview-todo-lines">
+        {shown.map(({ key, entry, line }) => <TodoLineView key={key} entry={entry} line={line} batch={batch} showSource />)}
+      </ul>
+      {more > 0 && (
+        <button type="button" className="link-button overview-todo-more" onClick={onToggleExpand}>
+          {expanded ? t('OverviewView.collapseItems') : t('OverviewView.expandRemainingItems', { value1: more })}
+        </button>
+      )}
     </li>
   )
 }
@@ -346,6 +463,15 @@ function ResumablePanel() {
 
 const WEEKDAY = localized(() => [t('ActivityHeatmap.sun'), t('ActivityHeatmap.mon'), t('routines.tue'), t('ActivityHeatmap.wed'), t('routines.thu'), t('ActivityHeatmap.fri'), t('routines.sat')])
 const PANES = localized(() => ([{ value: 'now', label: t('OverviewView.now') }, { value: 'stats', label: t('OverviewView.statistics') }] as const))
+const TODO_GROUPINGS = localized(() => ([
+  { value: 'conversation' as const, label: t('OverviewView.groupByConversation') },
+  { value: 'project' as const, label: t('OverviewView.groupByProject') }
+] as const))
+const TODO_OWNERS = localized(() => ([
+  { value: 'all' as const, label: t('OverviewView.ownerAll') },
+  { value: 'user' as const, label: t('OverviewView.ownerUser') },
+  { value: 'agent' as const, label: t('OverviewView.ownerAgent') }
+] as const))
 
 export function OverviewView() {
   const data = useOverview()
@@ -366,8 +492,24 @@ export function OverviewView() {
   const allTodos = useAllTodos()
   const [withArchived, setWithArchived] = useState(false)
   const [moreConversations, setMoreConversations] = useState(false)
+  const [moreProjects, setMoreProjects] = useState(false)
+  const [todoGrouping, setTodoGrouping] = useState<TodoGrouping>('conversation')
+  const [todoOwner, setTodoOwner] = useState<TodoOwnerFilter>('all')
+  const [batchMode, setBatchMode] = useState(false)
+  const [batchBusy, setBatchBusy] = useState(false)
+  const [batchNotice, setBatchNotice] = useState<string | null>(null)
+  const [selectedTodos, setSelectedTodos] = useState<ReadonlySet<string>>(new Set())
+  const [expandedTodoGroups, setExpandedTodoGroups] = useState<ReadonlySet<string>>(new Set())
   const [kept, setKept] = useState<ReadonlySet<string>>(new Set())
   const keep = useCallback((itemId: string) => setKept((current) => current.has(itemId) ? current : new Set(current).add(itemId)), [])
+  const toggleExpandedTodoGroup = useCallback((groupKey: string) => {
+    setExpandedTodoGroups((current) => {
+      const next = new Set(current)
+      if (next.has(groupKey)) next.delete(groupKey)
+      else next.add(groupKey)
+      return next
+    })
+  }, [])
   const page = useRef<HTMLElement>(null)
   useLayoutEffect(() => {
     if (page.current) page.current.scrollTop = useCore.getState().overviewScroll
@@ -383,8 +525,122 @@ export function OverviewView() {
   }), [data.running, tasks, conversations, runs, getLocale()])
   // What is left to do across conversations: not waiting on anyone, so apart from 等我.
   const todos = overviewTodos(allTodos, conversations, tasks, now, withArchived, kept)
-  const foldedConversations = Math.max(0, todos.entries.length - SHOWN_TODO_CONVERSATIONS)
-  const visibleTodos = moreConversations ? todos.entries : todos.entries.slice(0, SHOWN_TODO_CONVERSATIONS)
+  const filteredTodoEntries = filterOverviewTodos(todos.entries, todoOwner)
+  const filteredTodoCount = filteredTodoEntries.reduce((sum, entry) => sum + entry.mine + entry.agents, 0)
+  const projectGroups = todoGrouping === 'project' ? groupTodosByProject(filteredTodoEntries) : []
+  const selectableTargets = selectableTodoTargets(filteredTodoEntries)
+  const activeSelected = batchMode ? pruneTodoSelection(selectedTodos, selectableTargets) : new Set<string>()
+  const selectedTargets = selectableTargets.filter((target) => activeSelected.has(target.key))
+  const selectedCount = selectedTargets.length
+  const selectedConversations = selectedConversationCount(activeSelected, selectableTargets)
+  const allTargetsSelected = selectableTargets.length > 0 && selectedCount === selectableTargets.length
+  const foldedConversations = Math.max(0, filteredTodoEntries.length - SHOWN_TODO_CONVERSATIONS)
+  const visibleTodos = moreConversations ? filteredTodoEntries : filteredTodoEntries.slice(0, SHOWN_TODO_CONVERSATIONS)
+  const foldedProjects = Math.max(0, projectGroups.length - SHOWN_TODO_PROJECTS)
+  const visibleProjects = moreProjects ? projectGroups : projectGroups.slice(0, SHOWN_TODO_PROJECTS)
+  const todoBatch: TodoBatchControl = {
+    active: batchMode,
+    busy: batchBusy,
+    selected: activeSelected,
+    toggle: (key) => {
+      setBatchNotice(null)
+      setSelectedTodos((current) => {
+        const next = new Set(current)
+        if (next.has(key)) next.delete(key)
+        else next.add(key)
+        return next
+      })
+    },
+    toggleMany: (keys, checked) => {
+      setBatchNotice(null)
+      setSelectedTodos((current) => {
+        const next = new Set(current)
+        for (const key of keys) {
+          if (checked) next.add(key)
+          else next.delete(key)
+        }
+        return next
+      })
+    }
+  }
+  const exitBatchMode = () => {
+    setBatchMode(false)
+    setSelectedTodos(new Set())
+    setBatchNotice(null)
+  }
+  const runBatchComplete = async () => {
+    if (batchBusy || selectedTargets.length === 0) return
+    setBatchBusy(true)
+    setBatchNotice(null)
+    const targets = [...selectedTargets]
+    // Keep completed items on show in place before core broadcasts todos.changed.
+    setKept((current) => {
+      const next = new Set(current)
+      for (const target of targets) next.add(target.key)
+      return next
+    })
+    try {
+      const supportsBatch = useCore.getState().rpc?.features.includes('todo-batch-check') ?? false
+      const checkOne = async (target: typeof targets[number]): Promise<TodoCheckOutcome> => {
+        let missingReason: string | undefined
+        const groups = await perform(async (rpc) => {
+          try {
+            return await rpc.call('todos.check', { id: target.conversationId, groupId: target.groupId, itemId: target.itemId, done: true })
+          } catch (error) {
+            if (error instanceof RpcError && (error.reason === 'todo-not-found' || error.reason === 'conversation-not-found')) {
+              missingReason = error.reason
+              return null
+            }
+            throw error
+          }
+        })
+        return groups ? { ok: true, groups } : { ok: false, reason: missingReason }
+      }
+      const checkMany = supportsBatch
+        ? (chunk: readonly typeof targets[number][]) => perform((rpc) => rpc.call('todos.checkMany', {
+            items: chunk.map(({ conversationId, groupId, itemId }) => ({ conversationId, groupId, itemId })),
+            done: true
+          }))
+        : undefined
+      const { succeeded, failed } = await completeOverviewTodos(
+        targets,
+        checkOne,
+        (conversationId, groups) => receiveTodos(conversationId, groups),
+        checkMany
+      )
+      if (failed.length > 0) {
+        const { retryable, unavailable, alreadyDone } = classifyBatchFailures(failed, getAllTodos(), useCore.getState().conversations)
+        const unkept = new Set([...retryable, ...unavailable].map((target) => target.key))
+        if (unkept.size > 0) {
+          setKept((current) => {
+            const next = new Set(current)
+            for (const key of unkept) next.delete(key)
+            return next
+          })
+        }
+        const completedCount = succeeded.length + alreadyDone.length
+        if (retryable.length > 0) {
+          setSelectedTodos(new Set(retryable.map((target) => target.key)))
+          setBatchNotice(unavailable.length > 0
+            ? t('OverviewView.batchCompletePartialFailureAndUnavailable', { value1: completedCount, value2: retryable.length, value3: unavailable.length })
+            : t('OverviewView.batchCompletePartialFailure', { value1: completedCount, value2: retryable.length }))
+        } else {
+          setSelectedTodos(new Set())
+          setBatchMode(false)
+          if (unavailable.length > 0) {
+            setBatchNotice(completedCount > 0
+              ? t('OverviewView.batchCompleteSomeUnavailable', { value1: completedCount, value2: unavailable.length })
+              : t('OverviewView.batchCompleteUnavailable', { value1: unavailable.length }))
+          }
+        }
+      } else {
+        setSelectedTodos(new Set())
+        setBatchMode(false)
+      }
+    } finally {
+      setBatchBusy(false)
+    }
+  }
   const counts = { ...data.counts, todos: todos.mine + todos.agents }
   const ranges = [
     { value: 'mine', label: t('OverviewView.waitingOnMe') },
@@ -406,15 +662,118 @@ export function OverviewView() {
     unread: latestUnread ? t('OverviewView.latest', { value1: agoText(latestUnread.at, now) }) : t('OverviewView.allRead')
   }
   const mine = shows('mine') && <Panel title={t('OverviewView.needsMe')} count={data.counts.mine}><Rows rows={data.mine} section="mine" /></Panel>
-  const todoPanel = todosShown && (!filter || filter === 'todos') && (todos.entries.length > 0 || todos.archived > 0) && <Panel title={t('chatTools.toDos')} count={counts.todos}>
-    {todos.entries.length > 0 && <KeepChecked.Provider value={keep}>
-      <ul className="overview-todos">{visibleTodos.map((entry) => <TodoEntryView key={entry.conversationId} entry={entry} now={now} />)}</ul>
-      {foldedConversations > 0 && <button type="button" className="overview-day overview-disclosure" aria-expanded={moreConversations}
-        onClick={() => setMoreConversations(!moreConversations)}>{t('OverviewView.remainingConversations', { value1: foldedConversations })}</button>}
-    </KeepChecked.Provider>}
-    {todos.archived > 0 && <button type="button" className="overview-day overview-disclosure" aria-expanded={withArchived}
-      onClick={() => setWithArchived(!withArchived)}>{tr('OverviewView.itemsInArchivedConversations', { value1: withArchived ? t('OverviewView.hide') : t('OverviewView.include'), value2: todos.archived })}</button>}
-  </Panel>
+  const todoPanelActions = todos.entries.length > 0 ? (
+    <>
+      <Segmented labelId="overview-todo-grouping" value={todoGrouping} options={TODO_GROUPINGS} onChange={(next) => {
+        setTodoGrouping(next)
+        setBatchNotice(null)
+      }} />
+      <span id="overview-todo-grouping" hidden>{t('OverviewView.todoViewMode')}</span>
+      <button
+        type="button"
+        className={batchMode ? 'button' : 'button ghost'}
+        aria-pressed={batchMode}
+        disabled={batchBusy || (!batchMode && counts.todos === 0)}
+        onClick={() => {
+          if (batchMode) exitBatchMode()
+          else {
+            setBatchMode(true)
+            setBatchNotice(null)
+          }
+        }}
+      >
+        {t('OverviewView.batchComplete')}
+      </button>
+    </>
+  ) : undefined
+  const todoPanel = todosShown && (!filter || filter === 'todos') && (todos.entries.length > 0 || todos.archived > 0 || batchNotice !== null) && (
+    <Panel title={t('chatTools.toDos')} count={filteredTodoCount} actions={todoPanelActions}>
+      {todos.entries.length > 0 ? <KeepChecked.Provider value={keep}>
+        <div className="overview-todo-toolbar">
+          <Segmented labelId="overview-todo-owner" value={todoOwner} options={TODO_OWNERS} disabled={batchBusy} onChange={(next) => {
+            if (batchBusy) return
+            setTodoOwner(next)
+            setSelectedTodos((current) => pruneTodoSelection(current, selectableTodoTargets(filterOverviewTodos(todos.entries, next))))
+            setBatchNotice(null)
+          }} />
+          <span id="overview-todo-owner" hidden>{t('OverviewView.todoOwnerFilter')}</span>
+        </div>
+        {batchMode && (
+          <div className="overview-todo-batch" role="region" aria-label={t('OverviewView.batchComplete')}>
+            <button
+              type="button"
+              className="link-button overview-todo-select-all"
+              disabled={batchBusy || selectableTargets.length === 0}
+              onClick={() => todoBatch.toggleMany(selectableTargets.map((target) => target.key), !allTargetsSelected)}
+            >
+              {allTargetsSelected ? t('OverviewView.clearSelection') : t('OverviewView.selectAllCurrent')}
+            </button>
+            <span className="overview-todo-batch-count" aria-live="polite">
+              {selectedConversations > 1
+                ? t('OverviewView.selectedAcrossConversations', { value1: selectedCount, value2: selectedConversations })
+                : t('OverviewView.selectedCount', { value1: selectedCount })}
+            </span>
+            <div className="overview-actions">
+              <button type="button" className="button ghost" disabled={batchBusy} onClick={exitBatchMode}>{t('ChatCommandSettings.cancel')}</button>
+              <button type="button" className="button primary" disabled={batchBusy || selectedCount === 0} onClick={() => void runBatchComplete()}>
+                {batchBusy ? t('OverviewView.markingSelectedDone') : t('OverviewView.markSelectedDone', { value1: selectedCount })}
+              </button>
+            </div>
+          </div>
+        )}
+        {batchNotice && <p className="overview-todo-notice" role="alert">{batchNotice}</p>}
+        {filteredTodoEntries.length === 0 ? (
+          <p className="overview-todo-empty muted">{t('OverviewView.noMatchingToDos')}</p>
+        ) : todoGrouping === 'project' ? (
+          <>
+            <ul className="overview-todos">
+              {visibleProjects.map((group) => (
+                <TodoProjectGroupView
+                  key={group.key || '__none__'}
+                  group={group}
+                  now={now}
+                  batch={todoBatch}
+                  expanded={expandedTodoGroups.has(`project:${group.key}`)}
+                  onToggleExpand={() => toggleExpandedTodoGroup(`project:${group.key}`)}
+                />
+              ))}
+            </ul>
+            {foldedProjects > 0 && <button type="button" className="overview-day overview-disclosure" aria-expanded={moreProjects}
+              onClick={() => setMoreProjects(!moreProjects)}>{t('OverviewView.remainingProjects', { value1: foldedProjects })}</button>}
+          </>
+        ) : (
+          <>
+            <ul className="overview-todos">
+              {visibleTodos.map((entry) => (
+                <TodoEntryView
+                  key={entry.conversationId}
+                  entry={entry}
+                  now={now}
+                  batch={todoBatch}
+                  expanded={expandedTodoGroups.has(`conversation:${entry.conversationId}`)}
+                  onToggleExpand={() => toggleExpandedTodoGroup(`conversation:${entry.conversationId}`)}
+                />
+              ))}
+            </ul>
+            {foldedConversations > 0 && <button type="button" className="overview-day overview-disclosure" aria-expanded={moreConversations}
+              onClick={() => setMoreConversations(!moreConversations)}>{t('OverviewView.remainingConversations', { value1: foldedConversations })}</button>}
+          </>
+        )}
+      </KeepChecked.Provider> : batchNotice && <p className="overview-todo-notice" role="alert">{batchNotice}</p>}
+      {todos.archived > 0 && <button type="button" className="overview-day overview-disclosure" aria-expanded={withArchived}
+        disabled={batchBusy}
+        onClick={() => {
+          if (batchBusy) return
+          const next = !withArchived
+          setWithArchived(next)
+          setBatchNotice(null)
+          if (!next) {
+            const visible = overviewTodos(allTodos, conversations, tasks, now, false, kept)
+            setSelectedTodos((current) => pruneTodoSelection(current, selectableTodoTargets(filterOverviewTodos(visible.entries, todoOwner))))
+          }
+        }}>{tr('OverviewView.itemsInArchivedConversations', { value1: withArchived ? t('OverviewView.hide') : t('OverviewView.include'), value2: todos.archived })}</button>}
+    </Panel>
+  )
   const unread = shows('unread') && <Panel title={t('OverviewView.unread')} count={data.counts.unread}><Rows rows={data.unread} section="unread" /></Panel>
   const running = shows('running') && <Panel title={t('ChatTodos.inProgress')} count={data.counts.running}><Rows rows={data.running} section="running" /></Panel>
   const next = shows('next') && <Panel title={t('OverviewView.upNext')} count={data.counts.next}>

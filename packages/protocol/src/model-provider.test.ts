@@ -30,6 +30,15 @@ describe('model provider presets', () => {
     for (const preset of Object.values(MODEL_PROVIDER_PRESETS)) expect(preset.agents).not.toContain('cursor')
   })
 
+  it('lists GLM-5.4 on both GLM Coding Plan presets', () => {
+    for (const id of ['zhipu-glm-coding', 'zai-glm-coding'] as const) {
+      const preset = MODEL_PROVIDER_PRESETS[id]
+      expect(preset.models.find((model) => model.id === 'glm-5.4')).toMatchObject({ contextWindow: 1_000_000, reasoningSummaries: true })
+      expect(preset.defaultModel).toBe('glm-5.3')
+      expect(preset.smallModel).toBe('glm-5.3-flash')
+    }
+  })
+
   it('reads a provider of a preset it does not know as a custom one, keeping its endpoints', () => {
     const read = ModelProvider.parse({ ...provider(), preset: 'some-later-plan' })
     expect(read).toMatchObject({ preset: 'custom', anthropic: provider().anthropic, openai: provider().openai })

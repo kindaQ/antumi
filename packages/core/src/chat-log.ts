@@ -25,6 +25,7 @@ const LogLine = z.discriminatedUnion('dir', [
   }),
   z.object({ dir: z.literal('option'), at: z.number(), option: ChatOption, value: z.string() }),
   z.object({ dir: z.literal('queue'), at: z.number(), text: z.string().nullable(), ref: z.string().optional(), images: Images, references: z.array(ChatReference).optional(), release: z.boolean().optional(), held: z.boolean().optional(), before: z.string().optional(), move: z.enum(['up', 'down']).optional(), edit: z.boolean().optional(), deliveryAttempt: z.string().optional(), literalSlashPrompt: z.boolean().optional() }),
+  z.object({ dir: z.literal('reply'), at: z.number(), requestId: z.string(), answers: z.record(z.string(), z.array(z.string())).nullable() }),
   z.object({ dir: z.literal('exit'), at: z.number(), code: z.number().nullable(), stderr: z.string() }),
   z.object({ dir: z.literal('requests'), at: z.number(), turn: z.string(), requests: z.array(ChatModelRequest) }),
   z.object({ dir: z.literal('item'), at: z.number(), item: ChatItem }),

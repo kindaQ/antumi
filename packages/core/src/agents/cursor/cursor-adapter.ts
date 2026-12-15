@@ -5,7 +5,7 @@ import { parseCursorQuick } from '../../model-metering'
 import { Rejection } from '../../rejection'
 import type { AgentAdapter, AgentLaunch, AgentStage } from '../agent-adapter'
 import { CURSOR_MODES, CursorAcp } from './cursor-acp'
-import { cursorCatalog, cursorInstallation, detectCursorCli, requireCursorCli } from './cursor-cli'
+import { cursorCatalog, cursorInstallation, cursorLoginCommand, detectCursorCli, requireCursorCli } from './cursor-cli'
 import { cursorMcpReadyFile, cursorMcpServer, prepareCursorMcp, waitForCursorMcp } from './cursor-mcp'
 import { readCursorUsage } from './cursor-usage'
 
@@ -57,6 +57,7 @@ export const cursor: AgentAdapter = {
   mcpApproval: 'agent',
   catalog: cursorCatalog,
   detect: detectCursorCli,
+  nativeAccountLogin: cursorLoginCommand,
   usage: readCursorUsage,
   installation: cursorInstallation,
   // Asking only: it reads nothing and changes nothing.

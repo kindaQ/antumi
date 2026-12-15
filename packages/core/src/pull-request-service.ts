@@ -1,11 +1,11 @@
 import { execFile } from 'node:child_process'
 import { realpathSync } from 'node:fs'
 import { promisify } from 'node:util'
-import { checkAcceptOnMerge, mergeMethodsFor, pullRequestNoun, type GitTarget, type PullRequestHostKind, type PullRequestBlocker, type PullRequestCheck, type PullRequestComment, type PullRequestEligibility, type PullRequestHandoffKind, type PullRequestLink, type PullRequestMergeMethod, type PullRequestRepo, type PullRequestReview, type PullRequestStatus, type Task, type TaskRepo } from '@antumi/protocol'
+import { checkAcceptOnMerge, mergeMethodsFor, pullRequestNoun, supportsDraftPullRequest, type GitTarget, type PullRequestHostKind, type PullRequestBlocker, type PullRequestCheck, type PullRequestComment, type PullRequestEligibility, type PullRequestHandoffKind, type PullRequestLink, type PullRequestMergeMethod, type PullRequestRepo, type PullRequestReview, type PullRequestStatus, type Task, type TaskRepo } from '@antumi/protocol'
 import { gitOrNull } from './git-changes'
 import type { GitService } from './git-service'
 import { HostError, pullRequestProblem, type HostPull, type PullRequestHost } from './pull-request-host'
-import { pullRequestRemote, type GitLabRemotes } from './pull-request-remote'
+import { pullRequestRemote, type PullRequestRemotes } from './pull-request-remote'
 import { readProjectConfig } from './project-config'
 import { pullRequestContext, type PullRequestContext } from './pull-request-draft'
 import { MAX_FEEDBACK, checksPrompt, chosenFeedback, failedJob, reviewsPrompt } from './pull-request-handoff'
@@ -42,9 +42,8 @@ export type PullRequestChat = {
 }
 // Accepting a task on the user's behalf once its pull requests are merged, when they turned that on.
 export type PullRequestAccepting = { enabled(): boolean; accept(taskId: string): void }
-// gitlab: the GitLab client, which also tells which remotes are on a GitLab it has a credential for;
-// without it only GitHub is a host.
-type Dependencies = { now?: () => number; changed?: (taskId: string, links: PullRequestLink[]) => void; chat?: PullRequestChat; accepting?: PullRequestAccepting; gitlab?: PullRequestHost & GitLabRemotes }
+// Additional hosts also recognize their remotes; without them only GitHub is a host.
+type Dependencies = { now?: () => number; changed?: (taskId: string, links: PullRequestLink[]) => void; chat?: PullRequestChat; accepting?: PullRequestAccepting; gitlab?: PullRequestHost & PullRequestRemotes; cnb?: PullRequestHost & PullRequestRemotes }
 type Watcher = { onClose(listener: () => void): () => void }
 // Past this, the message goes as a file the agent reads, as a flood of issue comments does.
 const MAX_MESSAGE = 12_000
@@ -87,7 +86,7 @@ async function remoteHasBranch(dir: string, remote: string, branch: string): Pro
   }
 }
 
-// Pull requests for tasks' branches on github.com, and merge requests on GitLab: whether one can be
+// Pull requests for tasks' branches on GitHub, GitLab and CNB: whether one can be
 // opened, opening it after pushing, finding one opened elsewhere (by the agent with gh or glab, or
 // by hand), and keeping what the host says about it. Clients only ever see the links; the
 // credential and the host stay here.
@@ -96,9 +95,10 @@ export class PullRequestService {
   private readonly changed: NonNullable<Dependencies['changed']>
   private readonly chat: PullRequestChat | null
   private readonly accepting: PullRequestAccepting | null
-  private readonly gitlab: (PullRequestHost & GitLabRemotes) | null
+  private readonly gitlab: (PullRequestHost & PullRequestRemotes) | null
+  private readonly cnb: (PullRequestHost & PullRequestRemotes) | null
   private readonly refreshing = new Map<string, Promise<PullRequestLink>>()
-  private readonly watchers = new Map<string, Set<Watcher>>()
+  private readonly watchers = new Map<string, Map<Watcher, () => void>>()
   private readonly cadence = new Map<string, Cadence>()
   private readonly discovered = new Map<string, number>()
   private timer: ReturnType<typeof setTimeout> | null = null
@@ -116,17 +116,23 @@ export class PullRequestService {
     this.chat = dependencies.chat ?? null
     this.accepting = dependencies.accepting ?? null
     this.gitlab = dependencies.gitlab ?? null
+    this.cnb = dependencies.cnb ?? null
   }
 
   // The client for the repo's host; a link on a host this core has no client for cannot be followed.
   private hostFor(repo: PullRequestRepo): PullRequestHost {
     if (repo.host === 'github') return this.github
-    if (this.gitlab) return this.gitlab
-    throw new HostError('request-failed', '这个 core 不支持 GitLab。')
+    if (repo.host === 'gitlab' && this.gitlab) return this.gitlab
+    if (repo.host === 'cnb' && this.cnb) return this.cnb
+    throw new HostError('request-failed', `这个 core 不支持 ${repo.host}。`)
+  }
+
+  private checkDraft(repo: PullRequestRepo, draft: boolean): void {
+    if (draft && !supportsDraftPullRequest(repo.host)) throw new Rejection('pull-request-draft-unsupported', 'CNB 暂不支持通过 Antumi 创建草稿 PR，请创建普通 PR。')
   }
 
   private remote(dir: string): Promise<PullRequestRepo | null> {
-    return pullRequestRemote(dir, this.gitlab)
+    return pullRequestRemote(dir, { repoFor: async (location) => await this.cnb?.repoFor(location) ?? await this.gitlab?.repoFor(location) ?? null })
   }
 
   // Merges on the host, only while its head is still what the client saw (the host refuses
@@ -207,20 +213,36 @@ export class PullRequestService {
   // A client has the task's pull requests on screen, or no longer; one that goes away takes its
   // interest with it.
   watch(taskId: string, open: boolean, watcher: Watcher): void {
-    const task = this.tasks.get(taskId)
-    const watching = this.watchers.get(task.id) ?? new Set<Watcher>()
-    if (open) {
-      if (!watching.has(watcher)) {
-        watching.add(watcher)
-        this.watchers.set(task.id, watching)
-        watcher.onClose(() => this.watch(task.id, false, watcher))
-      }
-      // Fresh at once, and often from here on.
-      for (const link of this.store.list(task.id)) this.cadence.set(this.keyOf(link), { interval: WATCH_MIN_MS, dueAt: this.now(), failures: 0 })
-    } else {
+    if (!open) {
+      // Do not look the task up when unwatching: it may have been deleted before the client leaves.
+      const watching = this.watchers.get(taskId)
+      const release = watching?.get(watcher)
+      if (!watching || !release) return
       watching.delete(watcher)
-      if (watching.size === 0) this.watchers.delete(task.id)
+      if (watching.size === 0) this.watchers.delete(taskId)
+      release()
+      this.schedule()
+      return
     }
+    const task = this.tasks.get(taskId)
+    const watching = this.watchers.get(task.id) ?? new Map<Watcher, () => void>()
+    if (!watching.has(watcher)) {
+      const release = watcher.onClose(() => this.watch(task.id, false, watcher))
+      watching.set(watcher, release)
+      this.watchers.set(task.id, watching)
+    }
+    // Fresh at once, and often from here on.
+    for (const link of this.store.list(task.id)) this.cadence.set(this.keyOf(link), { interval: WATCH_MIN_MS, dueAt: this.now(), failures: 0 })
+    this.schedule()
+  }
+
+  // Drop watchers and reschedule once a task goes, so its links stop being followed.
+  taskDeleted(taskId: string): void {
+    const watching = this.watchers.get(taskId)
+    this.watchers.delete(taskId)
+    watching?.forEach((release) => release())
+    this.discovered.delete(taskId)
+    for (const key of this.cadence.keys()) if (key.startsWith(`${taskId}\0`)) this.cadence.delete(key)
     this.schedule()
   }
 
@@ -270,6 +292,7 @@ export class PullRequestService {
     if (!eligibility.repo || !eligibility.headBranch || !eligibility.base) throw new Rejection('pull-request-not-github')
     if (hosts && !hosts.includes(eligibility.repo.host)) throw new Rejection('pull-request-not-github')
     if (eligibility.headBranch !== fields.from) throw new Rejection('git-branch-changed', `当前分支已经是 ${eligibility.headBranch}，不是对话框里的 ${fields.from}。请刷新后再试。`)
+    this.checkDraft(eligibility.repo, fields.draft)
     const target: GitTarget = { kind: 'task', id: task.id, project: repo.path }
     if (eligibility.needsPush) await this.git.execute(target, { kind: 'push', from: fields.from }, { ownTurn: byAgent })
     await verify?.()
@@ -327,6 +350,7 @@ export class PullRequestService {
       `PR #${gone.number} 已经${merged ? '合并' : '关闭'}，返工的提交没能另开 PR：${error instanceof Error ? error.message : String(error)}`)
     // A closed one is left behind as before (create looks the branch up and opens anew).
     if (!merged) return this.create({ taskId: task.id, repoPath: repo.path, base: gone.base, from: gone.headBranch, ...opening }, { verify }).catch((error: unknown) => { throw failed(error) })
+    this.checkDraft(gone.repo, opening.draft)
     await verify?.()
     try {
       await this.git.execute({ kind: 'task', id: task.id, project: repo.path }, { kind: 'push', from: gone.headBranch })

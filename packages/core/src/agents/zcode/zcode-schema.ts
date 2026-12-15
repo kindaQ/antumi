@@ -108,7 +108,7 @@ export const ToolRow = z.looseObject({
   backgrounded: z.boolean().optional()
 })
 export const SubagentRow = z.looseObject({ ...base, kind: z.literal('subagent'), parentToolCallId: z.string().optional(), subagentType: z.string(), status: z.string(), summaryText: z.string().catch('') })
-export const MarkerRow = z.looseObject({ ...base, kind: z.literal('timelineMarker'), marker: z.looseObject({ type: z.string() }).optional(), type: z.string().optional() })
+export const MarkerRow = z.looseObject({ ...base, kind: z.literal('timelineMarker'), marker: z.looseObject({ type: z.string(), status: z.string().optional() }).optional(), type: z.string().optional(), sourceCommandId: z.string().optional() })
 export const Row = z.union([TurnHeaderRow, UserInputRow, TextRow, ToolRow, SubagentRow, MarkerRow, z.looseObject({ ...base, kind: z.string() })])
 export type Row = z.infer<typeof Row>
 

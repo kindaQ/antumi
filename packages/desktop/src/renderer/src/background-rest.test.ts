@@ -64,6 +64,24 @@ describe('background rest', () => {
     expect(win.resting()).toBe(true)
   })
 
+  it('applies the preference immediately while the window is unfocused', async () => {
+    const win = stubWindow()
+    win.state.focused = false
+    const { useBackgroundRest } = await start()
+    const { setPreference } = await import('./preferences')
+    expect(win.resting()).toBe(true)
+
+    setPreference('pauseBackgroundAnimations', false)
+    expect(win.resting()).toBe(false)
+    expect(useBackgroundRest.getState().resting).toBe(false)
+    win.fire('blur')
+    expect(win.resting()).toBe(false)
+
+    setPreference('pauseBackgroundAnimations', true)
+    expect(win.resting()).toBe(true)
+    expect(useBackgroundRest.getState().resting).toBe(true)
+  })
+
   it('follows the keyboard from one page to another whichever order the news comes in', async () => {
     const win = stubWindow()
     await start()
