@@ -23,7 +23,10 @@ export function useBackendLocationFeed(): void {
 }
 
 export function useBackendLocationShown(): boolean {
-  return useBackendLocation((s) => (s.state?.wsl || s.state?.ssh) ?? false)
+  // Another computer reached through the bridge needs neither WSL nor SSH here, so the entry must
+  // be reachable even on a machine with no other backend option — that is how the first peer is
+  // added. WSL/SSH alone used to decide this.
+  return true
 }
 
 export function dismissBackendLocationNotice(): void {

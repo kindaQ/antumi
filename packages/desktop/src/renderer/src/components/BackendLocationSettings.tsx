@@ -254,10 +254,11 @@ export async function confirmSwitch(location: BackendLocation, state?: BackendLo
   return true
 }
 
-// Empty where the app cannot run its backend elsewhere; the page lists the section only where it can.
+// Renders wherever main reports a location, including a machine with no WSL and no SSH: a peer
+// computer is added here too, and needs neither. Empty only before main has answered.
 export function BackendLocationSettings(): ReactElement {
   const state = useBackendLocation((s) => s.state)
-  return state && (state.wsl || state.ssh) ? <BackendLocationRows state={state} /> : <></>
+  return state ? <BackendLocationRows state={state} /> : <></>
 }
 
 // The place a picker value names; null for the entry that asks for a server to be typed in.

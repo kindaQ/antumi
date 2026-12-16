@@ -45,9 +45,10 @@ beforeEach(() => {
 afterEach(() => setLocale('zh-CN'))
 
 describe('backend location settings', () => {
-  it('shows nothing where the app cannot run its backend elsewhere', () => {
+  it('shows the picker even with no WSL and no SSH, so a peer computer can be added', () => {
     expect(settings(null)).toBe('')
-    expect(settings({ ...LOCAL, wsl: false, distros: [] })).toBe('')
+    // A peer needs neither WSL nor SSH here; hiding the page would make pairing unreachable.
+    expect(settings({ ...LOCAL, wsl: false, distros: [] })).toContain('切换位置')
   })
 
   it('offers this machine and each distro, marking the default and keeping WSL 1 out of reach', () => {
