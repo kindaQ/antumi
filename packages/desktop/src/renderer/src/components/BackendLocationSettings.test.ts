@@ -288,11 +288,28 @@ describe('backend location menu', () => {
     expect(html).toContain('aria-haspopup="menu"')
   })
 
-  it('stays away while there is nowhere else to go', () => {
-    expect(menu(MAC)).toBe('')
+  it('stays at the top of the main menu even with no WSL, no SSH and no peer yet', () => {
+    // A peer needs neither WSL nor SSH; hiding the menu left pairing unreachable from the main UI.
+    expect(menu(MAC)).toContain('aria-label="切换位置：本机"')
+    expect(menu({ ...MAC, ssh: false })).toContain('aria-label="切换位置：本机"')
     expect(menu(null)).toBe('')
-    expect(menu({ ...MAC, ssh: false })).toBe('')
     expect(menu({ ...MAC, chosen: { kind: 'ssh', host: 'dev@box' }, running: 'ssh' })).not.toBe('')
+    // The menu itself offers the way to pair another computer.
+    const offered = backendLocationOptions({ ...MAC, ssh: false }, { addPeer: () => {} })
+    expect(offered.at(-1)).toMatchObject({ value: 'peer', label: '连接另一台电脑（Antumi 中转）', outlined: true })
+  })
+
+  it('keeps a chosen peer in the main menu list', () => {
+    const peer = { name: '新电脑', computerName: '另一台', bridge: 'bridge.example:443' }
+    const state: BackendLocationState = {
+      ...MAC,
+      ssh: false,
+      chosen: { kind: 'local' },
+      peers: [peer],
+      servers: []
+    }
+    expect(menu(state)).toContain('aria-label="切换位置：本机"')
+    expect(backendLocationOptions(state, { addPeer: () => {} }).map((option) => option.value)).toContain('peer:新电脑')
   })
 
   it('shows the name given to the chosen server', () => {

@@ -40,3 +40,43 @@
   font-size: 12px;
   font-weight: 600;
 }
+
+/* Pairing another computer from the location menu: the code the other machine shows. */
+.modal.backend-location-peer-dialog {
+  width: min(440px, calc(100vw - 48px));
+  padding: 0;
+}
+.backend-location-peer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 20px;
+}
+.backend-location-peer-body h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.backend-location-peer-body h2 > svg { width: 16px; height: 16px; }
+.backend-location-peer-body p {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.backend-location-peer-code {
+  width: 100%;
+  resize: vertical;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.backend-location-peer-error { margin: 0; color: var(--danger); font-size: 12px; }
+.backend-location-peer-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}

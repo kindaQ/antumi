@@ -18,6 +18,8 @@ const LOCAL = 'local'
 const WSL_PREFIX = 'wsl:'
 const SSH = 'ssh'
 const PEER = 'peer'
+// The picker value that asks for a pairing code instead of naming a place already kept.
+export const PEER_OPTION = PEER
 const PEER_PREFIX = 'peer:'
 const SAVED_PREFIX = 'saved:'
 const CURRENT_PREFIX = 'current:'
