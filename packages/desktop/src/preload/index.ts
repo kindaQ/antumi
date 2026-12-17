@@ -121,6 +121,12 @@ contextBridge.exposeInMainWorld('antumi', {
   setBackendServerSaved: (request: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:backend-server-saved', request),
   peerAdd: (code: string, name?: string): Promise<unknown> => ipcRenderer.invoke('antumi:peer-add', code, name),
   peerRemove: (name: string): Promise<unknown> => ipcRenderer.invoke('antumi:peer-remove', name),
+  peerPairingCode: (): Promise<unknown> => ipcRenderer.invoke('antumi:peer-pairing-code'),
+  onPeerPairingCode: (listener: (code: string | null) => void): (() => void) => {
+    const handler = (_event: IpcRendererEvent, code: unknown) => listener(typeof code === 'string' ? code : null)
+    ipcRenderer.on('antumi:peer-pairing-code', handler)
+    return () => ipcRenderer.removeListener('antumi:peer-pairing-code', handler)
+  },
   openWithApps: (): Promise<unknown> => ipcRenderer.invoke('antumi:open-with-apps'),
   openWith: (path: string, app: string): Promise<unknown> => ipcRenderer.invoke('antumi:open-with', path, app),
   notify: (notice: unknown): Promise<unknown> => ipcRenderer.invoke('antumi:notify', notice),

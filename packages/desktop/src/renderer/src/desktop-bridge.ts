@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { AgentKind, BookmarkFields, CoreEndpoint, type AgentPreviewRef, type PluginPageFiles } from '@antumi/protocol'
 import type { ActionableTarget, Notice } from './attention'
 import { ShortcutAction, type ShortcutSettings } from '../../shared/keyboard-shortcuts'
-import { BackendAccess, BackendLocation, BackendLocationState, SavedSshServer, SshStartupProgress, type SaveBackendServer } from '../../shared/backend-location'
+import { BackendAccess, BackendLocation, BackendLocationState, PeerAddReason, SavedSshServer, SshStartupProgress, type SaveBackendServer } from '../../shared/backend-location'
 import { askServerFolder } from './server-folder-dialog'
 import type { PanelBrowserContext, PanelCommand, PanelDockPayload, PanelHandoff, PanelKind } from '../../shared/panel-window'
 import { NativeRuleTrashResult, type NativeRuleTrashRequest } from '../../shared/native-rule-trash'
@@ -139,6 +139,8 @@ declare global {
       setBackendServerSaved?(request: unknown): Promise<unknown>
       peerAdd?(code: string, name?: string): Promise<unknown>
       peerRemove?(name: string): Promise<unknown>
+      peerPairingCode?(): Promise<unknown>
+      onPeerPairingCode?(listener: (code: string | null) => void): () => void
       // Built-in voice input (main/voice); absent from a main older than the renderer.
       voiceInstallState?(customModelDir?: string | null): Promise<unknown>
       voiceInstallStart?(request: unknown, customModelDir?: string | null): Promise<unknown>
@@ -257,10 +259,31 @@ export async function saveBackendServer(request: SaveBackendServer): Promise<Sav
   return parsed.success ? parsed.data : null
 }
 
-export async function addPeer(code: string, name?: string): Promise<NonNullable<BackendLocationState['peers']> | null> {
+export type PeerAddResult = { peers: NonNullable<BackendLocationState['peers']> | null; error: PeerAddReason | null }
+
+export async function addPeer(code: string, name?: string): Promise<PeerAddResult> {
   const found = await window.antumi?.peerAdd?.(code, name).catch(() => null)
+  const reason = PeerAddReason.safeParse(found && typeof found === 'object' && !Array.isArray(found) && 'error' in found ? found.error : null)
+  if (reason.success) return { peers: null, error: reason.data }
   const parsed = z.array(z.object({ name: z.string(), computerName: z.string(), bridge: z.string() })).safeParse(found)
-  return parsed.success ? parsed.data : null
+  return { peers: parsed.success ? parsed.data : null, error: parsed.success ? null : 'invalid-code' }
+}
+
+export function watchPeerPairingCode(listener: (code: string | null) => void): () => void {
+  let live = true
+  let received = false
+  const accept = (value: unknown) => listener(typeof value === 'string' && value.length > 0 ? value : null)
+  const stop = window.antumi?.onPeerPairingCode?.((code) => {
+    received = true
+    accept(code)
+  })
+  void window.antumi?.peerPairingCode?.().then((code) => {
+    if (live && !received) accept(code)
+  }).catch(() => {})
+  return () => {
+    live = false
+    stop?.()
+  }
 }
 
 export async function removePeer(name: string): Promise<boolean> {

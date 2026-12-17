@@ -15,10 +15,11 @@ import { startSocksEntry, type SocksEntry } from '../linux-backend/socks-entry'
 import type { BackendElsewhere, BackendFiles } from '../linux-backend/backend-elsewhere'
 import type { PeerBackendProblem, RemoteBackend } from '../../shared/backend-location'
 import { connectPeer } from './connection'
+import { publishPeerPairingCode } from './pairing-code'
 import { peerFiles } from './peer-files'
 import { getPeer, savePeerDevice, type PeerConfig } from './peer-store'
 
-export type PeerSessionOptions = { name: string; home: string; version: string; log?: (line: string) => void }
+export type PeerSessionOptions = { name: string; home: string; version: string }
 
 // A backend on another computer, reached through the bridge. Main owns a local JSON-RPC endpoint
 // that behaves like a core endpoint to the renderer; every frame is carried over the peer link to
@@ -54,7 +55,9 @@ export class PeerSession implements BackendElsewhere {
     if (!config) return { kind: 'peer-not-paired', name: this.options.name }
     this.config = config
     try {
-      const connection = await connectPeer(config, (code) => this.options.log?.(`peer pairing code: ${code}`))
+      const connection = await connectPeer(config, publishPeerPairingCode)
+      // The code belongs to the handshake only; it disappears as soon as the host answered.
+      publishPeerPairingCode(null)
       if (this.stopped) {
         connection.close()
         return null
@@ -66,6 +69,7 @@ export class PeerSession implements BackendElsewhere {
       await this.listen()
       return null
     } catch (error) {
+      publishPeerPairingCode(null)
       const detail = error instanceof Error ? error.message : String(error)
       const reason = error instanceof MobileConnectError ? error.reason : null
       if (reason === 'rejected') return { kind: 'peer-rejected', name: this.options.name, detail }
@@ -218,6 +222,7 @@ export class PeerSession implements BackendElsewhere {
 
   stop(): void {
     this.stopped = true
+    publishPeerPairingCode(null)
     for (const socket of this.sockets) socket.close()
     this.sockets.clear()
     this.server?.close()

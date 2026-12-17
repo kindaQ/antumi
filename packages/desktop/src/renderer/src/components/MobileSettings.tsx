@@ -552,15 +552,24 @@ function PairingPanel({ pairing, onStatus }: { pairing: MobilePairing; onStatus:
   const answer = (access: MobileAccess | null) => void perform((rpc) => rpc.call('mobile.confirmPairing', { pairingId: pairing.id, access })).then(onStatus)
   if (pairing.request) {
     const { request } = pairing
+    // Another computer connects as a full desktop client, not a phone: say so before the user
+    // allows it, and offer no "view only" answer that would not hold on the other computer.
+    const peer = request.app === 'antumi-desktop'
     return (
       <div className="mobile-pairing" role="alertdialog" aria-labelledby="mobile-confirm-title">
-        <p id="mobile-confirm-title" className="settings-row-label">{t('MobileSettings.confirmTitle', { name: request.name })}</p>
+        <p id="mobile-confirm-title" className="settings-row-label">{peer ? t('MobileSettings.peerConfirmTitle', { name: request.name }) : t('MobileSettings.confirmTitle', { name: request.name })}</p>
         <p className="mobile-code" aria-label={t('MobileSettings.codeLabel')}>{request.code.slice(0, 3)} {request.code.slice(3)}</p>
-        <p className="settings-row-description">{t('MobileSettings.confirmHint')}</p>
-        <p className="settings-row-description">{t('MobileSettings.operateWarning')}</p>
+        <p className="settings-row-description">{peer ? t('MobileSettings.peerConfirmHint') : t('MobileSettings.confirmHint')}</p>
+        <p className="settings-row-description">{peer ? t('MobileSettings.peerWarning') : t('MobileSettings.operateWarning')}</p>
         <div className="mobile-pairing-actions">
-          <button type="button" className="button" onClick={() => answer('view')}>{t('MobileSettings.allowView')}</button>
-          <button type="button" className="button primary" onClick={() => answer('operate')}>{t('MobileSettings.allowOperate')}</button>
+          {peer ? (
+            <button type="button" className="button primary" onClick={() => answer('operate')}>{t('MobileSettings.peerAllow')}</button>
+          ) : (
+            <>
+              <button type="button" className="button" onClick={() => answer('view')}>{t('MobileSettings.allowView')}</button>
+              <button type="button" className="button primary" onClick={() => answer('operate')}>{t('MobileSettings.allowOperate')}</button>
+            </>
+          )}
           <button type="button" className="button ghost" onClick={() => answer(null)}>{t('MobileSettings.refuse')}</button>
         </div>
       </div>

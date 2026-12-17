@@ -1,6 +1,6 @@
 import { SupportActions } from './ContactAuthor'
 import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
-import { BackendLocation, ptyNeedsNewerLibc, type BackendLocationState, type BackendProblem, type SavedSshServer } from '../../../shared/backend-location'
+import { BackendLocation, ptyNeedsNewerLibc, type BackendLocationState, type BackendProblem, type PeerAddReason, type SavedSshServer } from '../../../shared/backend-location'
 import { serverLabel, serverName, serverNameOrHost } from '../backend-location-labels'
 import { readBackendLocation, sameLocation, useBackendLocation, type RemoteLocation } from '../backend-location-state'
 import { askConfirm, askConfirmWithOption } from '../confirm-dialog'
@@ -227,11 +227,23 @@ function wslProblemContent(problem: BackendProblem, distro: string): ProblemCont
   }
 }
 
+// Each way a pairing code can be refused says what to do next, at the place it was pasted.
+export function peerAddErrorText(reason: PeerAddReason | null): string {
+  if (reason === 'invalid-code') return t('BackendLocation.peerInvalidCode')
+  if (reason === 'no-bridge') return t('BackendLocation.peerNoBridge')
+  if (reason === 'duplicate') return t('BackendLocation.peerDuplicate')
+  return t('BackendLocation.peerInvalid')
+}
+
 // What went wrong where the user chose, as a title, and what to do about it.
 export function problemContent(problem: BackendProblem, where: RemoteLocation, state?: BackendLocationState): ProblemContent | null {
   if (where.kind === 'peer') {
     const detail = 'detail' in problem && typeof problem.detail === 'string' ? problem.detail : ''
-    return { title: t('BackendLocation.peerProblem', { name: where.name }), body: <p>{detail || problem.kind}</p>, retry: true }
+    const text = problem.kind === 'peer-not-paired' ? t('BackendLocation.peerProblemNotPaired')
+      : problem.kind === 'peer-rejected' ? t('BackendLocation.peerProblemRejected')
+        : problem.kind === 'peer-protocol' ? t('BackendLocation.peerProblemProtocol')
+          : t('BackendLocation.peerProblemUnreachable')
+    return { title: t('BackendLocation.peerProblem', { name: where.name }), body: <><p>{text}</p><Detail text={detail} /></>, retry: true }
   }
   return where.kind === 'ssh'
     ? sshProblemContent(problem, where.host, state ? serverNameOrHost(state, where.host) : where.host)
@@ -314,16 +326,16 @@ function BackendLocationRows({ state }: { state: BackendLocationState }) {
   const [askingPeer, setAskingPeer] = useState(false)
   const [peerCode, setPeerCode] = useState('')
   const [peerAdding, setPeerAdding] = useState(false)
-  const [peerFailed, setPeerFailed] = useState(false)
+  const [peerError, setPeerError] = useState<PeerAddReason | null>(null)
   const switchConfirm = usePreferences((s) => s.backendSwitchConfirm)
 
   const savePeer = async () => {
     setPeerAdding(true)
-    setPeerFailed(false)
+    setPeerError(null)
     const added = await addPeer(peerCode.trim())
     setPeerAdding(false)
-    if (!added) {
-      setPeerFailed(true)
+    if (!added.peers) {
+      setPeerError(added.error ?? 'invalid-code')
       return
     }
     setPeerCode('')
@@ -365,7 +377,7 @@ function BackendLocationRows({ state }: { state: BackendLocationState }) {
     }
     if (value === PEER) {
       setAskingPeer(true)
-      setPeerFailed(false)
+      setPeerError(null)
       return
     }
     setAskingPeer(false)
@@ -728,7 +740,7 @@ function BackendLocationRows({ state }: { state: BackendLocationState }) {
             <button type="button" className="button ghost" onClick={() => setAskingPeer(false)}>{t('BackendLocation.cancel')}</button>
             <button type="submit" className="button" disabled={peerAdding || !peerCode.trim()}>{t('BackendLocation.peerAdd')}</button>
           </div>
-          {peerFailed && <p className="backend-location-connect-error" role="status">{t('BackendLocation.peerInvalid')}</p>}
+          {peerError !== null && <p className="backend-location-connect-error" role="status">{peerAddErrorText(peerError)}</p>}
         </form>
       )}
       <p className="backend-location-block">{state.chosen.kind === 'ssh' ? t('BackendLocation.notYetSsh') : t('BackendLocation.notYet')}</p>

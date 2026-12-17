@@ -8,7 +8,7 @@ import { setLocale } from '../i18n'
 import { usePreferences } from '../preferences'
 import { BackendLocationNotice } from './BackendLocationNotice'
 import { BackendLocationMenu } from './BackendLocationMenu'
-import { backendLocationOptions, BackendLocationSettings, confirmSwitch, locationOfOption, sshLocation } from './BackendLocationSettings'
+import { backendLocationOptions, BackendLocationSettings, confirmSwitch, locationOfOption, peerAddErrorText, problemContent, sshLocation } from './BackendLocationSettings'
 
 vi.mock('zustand', async (original) => {
   const actual = await original<typeof import('zustand')>()
@@ -324,6 +324,15 @@ describe('backend location menu', () => {
     expect(locationOfOption(state, 'saved:other@box')).toEqual({ kind: 'ssh', host: 'other@box', allowSharedStorage: true })
     expect(locationOfOption({ ...state, chosen: { kind: 'ssh', host: 'other@box' } }, 'current:other@box')).toEqual({ kind: 'ssh', host: 'other@box' })
     expect(locationOfOption(state, 'ssh')).toBeNull()
+  })
+  it('says what to do for each reason a code is refused, and what a failed handshake means', () => {
+    expect(peerAddErrorText('invalid-code')).toBe('这不是有效的配对码，或版本不兼容')
+    expect(peerAddErrorText('no-bridge')).toContain('对方还没有配置 Antumi 中转')
+    expect(peerAddErrorText('duplicate')).toContain('已经有同名电脑')
+    const rejected = problemContent({ kind: 'peer-rejected', name: '新电脑', detail: 'refused' }, { kind: 'peer', name: '新电脑' })
+    expect(rejected?.retry).toBe(true)
+    expect(renderToStaticMarkup(rejected?.body ?? null)).toContain('对方拒绝了配对')
+    expect(renderToStaticMarkup(rejected?.body ?? null)).toContain('refused')
   })
 })
 

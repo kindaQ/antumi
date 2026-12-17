@@ -10,7 +10,8 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, ne
 import { z } from 'zod'
 import { AgentPreviewRef, connectRpc, coreUrl, PLUGIN_PAGE_SCHEME, PluginPageFiles, resolveUiLocale, UiLocale, type CoreEndpoint } from '@antumi/protocol'
 import { antumiPaths } from '@antumi/protocol/node'
-import { addPeerFromCode, removePeer } from './peer/peer-store'
+import { addPeerFromCode, PeerAddError, removePeer } from './peer/peer-store'
+import { onPeerPairingCode, peerPairingCode } from './peer/pairing-code'
 import { AGENT_PREVIEW_SCHEME } from '../shared/agent-preview'
 import { decodePreviewRequestPath } from '../shared/preview-path'
 import { CloseBehavior, CloseConfirmResponse, DEFAULT_CLOSE_BEHAVIOR, supportsSystemTray } from '../shared/close-behavior'
@@ -86,6 +87,12 @@ const backend = new AppBackend({
   ...(process.env.ANTUMI_SSH_CONFIG ? { sshConfig: process.env.ANTUMI_SSH_CONFIG } : {})
 })
 const uiText = (en: string, zh: string): string => uiLocale === 'en' ? en : zh
+// The code a peer handshake is waiting on, also asked for by a window that opened later.
+onPeerPairingCode((code) => {
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+    sendWhenLoaded(mainWindow, 'antumi:peer-pairing-code', code)
+  }
+})
 const PRELOAD = join(__dirname, '../preload/index.js')
 
 let tray: Tray | null = null
@@ -780,6 +787,7 @@ ipcMain.handle('antumi:core-endpoint', () => {
 // for as long as it runs, so a new choice restarts it.
 ipcMain.handle('antumi:backend-location', () => backend.state())
 ipcMain.handle('antumi:ssh-startup', () => backend.sshStartup())
+ipcMain.handle('antumi:peer-pairing-code', () => peerPairingCode())
 // Where the backend runs and whether its files are reached here, without listing WSL distros:
 // asked as each window opens, and each time a folder is picked.
 ipcMain.handle('antumi:backend-access', async () => {
@@ -806,12 +814,12 @@ ipcMain.handle('antumi:backend-server-saved', async (_event, request: unknown) =
 // Save another computer from the pairing code its Antumi shows. Restarts nothing; the user then
 // picks it in the runtime location selector, which restarts the app.
 ipcMain.handle('antumi:peer-add', async (_event, code: unknown, name: unknown) => {
-  if (typeof code !== 'string' || (name !== undefined && typeof name !== 'string')) return null
+  if (typeof code !== 'string' || (name !== undefined && typeof name !== 'string')) return { error: 'invalid-code' }
   try {
     const peer = await addPeerFromCode(antumiPaths().home, code, name)
-    return { name: peer.name, computerName: peer.computerName, bridge: peer.bridge }
-  } catch {
-    return null
+    return [{ name: peer.name, computerName: peer.computerName, bridge: peer.bridge }]
+  } catch (error) {
+    return { error: error instanceof PeerAddError ? error.reason : 'invalid-code' }
   }
 })
 ipcMain.handle('antumi:peer-remove', async (_event, name: unknown) => {

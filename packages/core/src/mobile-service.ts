@@ -94,7 +94,7 @@ type OpenPairing = {
   psk: string
   expiresAt: number
   uri: string
-  request: { name: string; platform: MobilePlatform; code: string; publicKey: string } | null
+  request: { name: string; platform: MobilePlatform; app: string; code: string; publicKey: string } | null
   timer: NodeJS.Timeout
 }
 
@@ -178,7 +178,7 @@ export class MobileService {
   status(): MobileStatus {
     const online = new Set([...this.options.connections()].flatMap((connection) => (connection.mobile ? [connection.mobile.deviceId] : [])))
     const pairing: MobilePairing | null = this.pairing
-      ? { id: this.pairing.id, uri: this.pairing.uri, expiresAt: this.pairing.expiresAt, request: this.pairing.request ? { name: this.pairing.request.name, platform: this.pairing.request.platform, code: this.pairing.request.code } : null }
+      ? { id: this.pairing.id, uri: this.pairing.uri, expiresAt: this.pairing.expiresAt, request: this.pairing.request ? { name: this.pairing.request.name, platform: this.pairing.request.platform, app: this.pairing.request.app, code: this.pairing.request.code } : null }
       : null
     return {
       enabled: this.settings.enabled,
@@ -335,12 +335,15 @@ export class MobileService {
     const pairing = this.pairing
     if (!pairing || pairing.id !== pairingId || !pairing.request) throw new Rejection('mobile-pairing-gone', 'this pairing is no longer open')
     const { request } = pairing
-    if (access) {
+    // A peer is a full desktop client (core holds only phones to MOBILE_METHODS), so the stored
+    // access says the same as the confirmation the user saw, whatever the UI passed.
+    const granted = access ? (request.app === 'antumi-desktop' ? 'operate' as const : access) : null
+    if (granted) {
       const deviceId = mobileDeviceId(base64Url.decode(request.publicKey))
       this.dropOfflinePreferences(deviceId)
-      this.store.add({ id: deviceId, name: request.name, platform: request.platform, publicKey: request.publicKey, access, pairedAt: this.now() })
+      this.store.add({ id: deviceId, name: request.name, platform: request.platform, publicKey: request.publicKey, access: granted, pairedAt: this.now() })
       this.sendDevices()
-      this.link?.send({ type: 'answer', pairingId, answer: { deviceId, access } })
+      this.link?.send({ type: 'answer', pairingId, answer: { deviceId, access: granted } })
       clearTimeout(pairing.timer)
       this.pairing = null
       this.link?.send({ type: 'pairing', pairing: null })
@@ -873,7 +876,7 @@ export class MobileService {
       this.link?.send({ type: 'answer', pairingId: message.pairingId, answer: { rejected: 'expired' } })
       return
     }
-    pairing.request = { name: message.hello.name, platform: message.hello.platform, code: message.code, publicKey: message.publicKey }
+    pairing.request = { name: message.hello.name, platform: message.hello.platform, app: message.hello.app, code: message.code, publicKey: message.publicKey }
     clearTimeout(pairing.timer)
     pairing.timer = setTimeout(() => this.closePairing('timeout'), CONFIRM_MS)
     pairing.timer.unref()

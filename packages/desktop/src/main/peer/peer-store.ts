@@ -3,6 +3,7 @@ import path from 'node:path'
 import { z } from 'zod'
 import { base64Url, decodePairingCode, MOBILE_PROTOCOL_VERSION } from '@antumi/protocol'
 import { generateKeyPair } from '@antumi/protocol/mobile'
+import type { PeerAddReason } from '../../shared/backend-location'
 
 // Another computer this app reaches through the bridge. The pairing code is used once to get the
 // computer's pinned public key and the one-time handshake secret; after that only the private
@@ -11,7 +12,9 @@ import { generateKeyPair } from '@antumi/protocol/mobile'
 export const PeerConfig = z.object({
   name: z.string().min(1),
   computerName: z.string(),
+  // The home bridge, kept for the settings list; `bridges` holds every address in the pairing code.
   bridge: z.string().min(1),
+  bridges: z.array(z.string().min(1)).optional(),
   computerId: z.string().min(1),
   computerKey: z.string().min(1),
   pairingId: z.string().min(1),
@@ -21,6 +24,13 @@ export const PeerConfig = z.object({
   privateKey: z.string().min(1)
 })
 export type PeerConfig = z.infer<typeof PeerConfig>
+
+export class PeerAddError extends Error {
+  constructor(readonly reason: PeerAddReason) {
+    super(reason)
+    this.name = 'PeerAddError'
+  }
+}
 
 const Store = z.object({ peers: z.array(PeerConfig) })
 
@@ -42,33 +52,42 @@ export async function writePeers(home: string, peers: PeerConfig[]): Promise<voi
   await writeFile(target, JSON.stringify({ peers }), { mode: 0o600 })
 }
 
-function bridgeFromCode(text: string): { address: string; id: string } | null {
+// Every bridge the pairing code lists (nodes first, the home bridge last). A peer can dial any of
+// them: every bridge the computer keeps a control connection to routes /v1/peer/<id>.
+function bridgesFromCode(text: string): { address: string; id: string }[] {
   const code = decodePairingCode(text)
-  if (!code || code.v !== MOBILE_PROTOCOL_VERSION || code.bridges?.length !== 1) return null
-  try {
-    const url = new URL(code.bridges[0]!)
-    const id = url.pathname.split('/').filter(Boolean).at(-1)
-    if (!id || url.protocol !== 'ws:') return null
-    return { address: url.host, id }
-  } catch {
-    return null
+  if (!code || code.v !== MOBILE_PROTOCOL_VERSION) return []
+  const found: { address: string; id: string }[] = []
+  for (const entry of code.bridges ?? []) {
+    try {
+      const url = new URL(entry)
+      const id = url.pathname.split('/').filter(Boolean).at(-1)
+      if (!id || url.protocol !== 'ws:') continue
+      if (!found.some((each) => each.address === url.host && each.id === id)) found.push({ address: url.host, id })
+    } catch {
+      continue
+    }
   }
+  return found
 }
 
 // A pairing code shown by the other computer names it and how to reach it. The code is spent by
 // the gateway as soon as the handshake succeeds, so the same code cannot pair a second computer.
 export async function addPeerFromCode(home: string, codeText: string, name?: string): Promise<PeerConfig> {
   const code = decodePairingCode(codeText)
-  const bridge = bridgeFromCode(codeText)
-  if (!code || !bridge) throw new Error('This is not a pairing code for a computer reachable through the bridge')
+  if (!code || code.v !== MOBILE_PROTOCOL_VERSION) throw new PeerAddError('invalid-code')
+  const bridges = bridgesFromCode(codeText)
+  // Without a bridge there is nowhere for another computer to meet this one.
+  if (bridges.length === 0) throw new PeerAddError('no-bridge')
   const peers = await readPeers(home)
   const label = (name ?? code.name ?? 'Other computer').trim().slice(0, 100)
-  if (peers.some((peer) => peer.name === label)) throw new Error(`A computer named ${label} is already saved`)
+  if (peers.some((peer) => peer.name === label)) throw new PeerAddError('duplicate')
   const peer: PeerConfig = {
     name: label,
     computerName: code.name,
-    bridge: bridge.address,
-    computerId: bridge.id,
+    bridge: bridges.at(-1)!.address,
+    bridges: bridges.map((bridge) => bridge.address),
+    computerId: bridges[0]!.id,
     computerKey: code.key,
     pairingId: code.pairing,
     psk: code.psk,

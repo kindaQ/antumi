@@ -32,12 +32,13 @@ export const MobileDevice = z.object({
 export type MobileDevice = z.infer<typeof MobileDevice>
 
 // A pairing the desktop opened: its QR code until a phone completes the handshake, then the
-// phone's name and the code both sides show, until the user answers.
+// phone's name and the code both sides show, until the user answers. `app` says which client asked:
+// another computer's desktop gets full control, so the confirmation must say so.
 export const MobilePairing = z.object({
   id: z.string(),
   uri: z.string(),
   expiresAt: z.number(),
-  request: z.object({ name: z.string(), platform: MobilePlatform, code: z.string() }).nullable()
+  request: z.object({ name: z.string(), platform: MobilePlatform, app: z.string().catch('').optional(), code: z.string() }).nullable()
 })
 export type MobilePairing = z.infer<typeof MobilePairing>
 

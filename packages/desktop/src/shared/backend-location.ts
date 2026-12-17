@@ -119,6 +119,11 @@ export const PeerBackendProblem = z.discriminatedUnion('kind', [
 ])
 export type PeerBackendProblem = z.infer<typeof PeerBackendProblem>
 
+// Why a pairing code could not be saved here; shown where the code was pasted, so each failure
+// says what to do about it rather than a single "invalid code".
+export const PeerAddReason = z.enum(['invalid-code', 'no-bridge', 'duplicate'])
+export type PeerAddReason = z.infer<typeof PeerAddReason>
+
 export type BackendProblem = WslBackendProblem | SshBackendProblem | PeerBackendProblem
 
 // Where a backend runs that is not on this machine.

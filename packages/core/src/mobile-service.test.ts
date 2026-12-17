@@ -122,6 +122,20 @@ describe('MobileService', () => {
     expect(service.setOfflineAlerts(phone('reports'), preferences)).toEqual({ closedThrough: 1 })
   })
 
+  it('marks a pairing from another computer and records full desktop access', async () => {
+    await service.start('ws://127.0.0.1:9999')
+    await service.setEnabled(true)
+    await vi.waitFor(() => expect(service.status().state).toBe('running'))
+    const opened = await service.beginPairing()
+    const hello = { name: '另一台电脑', platform: 'other' as const, app: 'antumi-desktop' }
+    fromGateway({ type: 'paired', pairingId: opened.id, publicKey: base64Url.encode(randomBytes(32)), hello, code: '123456' })
+    expect(service.status().pairing?.request).toMatchObject({ name: hello.name, app: 'antumi-desktop', code: '123456' })
+    // Even a 'view' answer cannot narrow a peer: core holds only phones to MOBILE_METHODS.
+    service.confirmPairing(opened.id, 'view')
+    expect(service.status().devices[0]).toMatchObject({ name: hello.name, access: 'operate' })
+    expect(sent.find((message) => message.type === 'answer')).toMatchObject({ type: 'answer', answer: { access: 'operate' } })
+  })
+
   afterEach(() => {
     service.stop()
     store.close()

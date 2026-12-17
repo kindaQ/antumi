@@ -12,8 +12,9 @@ export type PeerConnection = MobileConnection
 
 export async function connectPeer(config: PeerConfig, onPairingCode?: (code: string) => void): Promise<PeerConnection> {
   const paired = Boolean(config.deviceId)
+  const addresses = config.bridges?.length ? config.bridges : [config.bridge]
   return connectMobile({
-    urls: [`ws://${config.bridge}/v1/peer/${config.computerId}`],
+    urls: addresses.map((address) => `ws://${address}/v1/peer/${config.computerId}`),
     mode: paired ? 'connect' : 'pair',
     staticKey: keyPairFromPrivate(base64Url.decode(config.privateKey)),
     computerKey: base64Url.decode(config.computerKey),

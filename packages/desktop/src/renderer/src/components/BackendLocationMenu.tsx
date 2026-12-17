@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { BackendLocation } from '../../../shared/backend-location'
+import type { BackendLocation, PeerAddReason } from '../../../shared/backend-location'
 import { serverLabel } from '../backend-location-labels'
 import { readBackendLocation, sameLocation, useBackendLocation } from '../backend-location-state'
 import { addPeer, setBackendLocation } from '../desktop-bridge'
@@ -7,7 +7,7 @@ import { setSettingsOpen, useCore } from '../core-store'
 import { t } from '../i18n'
 import { PickerItem, type PickerOption } from './ChatPicker'
 import { ContextMenu, type MenuPoint } from './ContextMenu'
-import { backendLocationOptions, confirmSwitch, locationOfOption, PEER_OPTION } from './BackendLocationSettings'
+import { backendLocationOptions, confirmSwitch, locationOfOption, peerAddErrorText, PEER_OPTION } from './BackendLocationSettings'
 import { ChevronDownIcon, CloudIcon, LaptopIcon, PlusIcon } from './icons'
 import './backend-location-menu.css'
 
@@ -102,18 +102,18 @@ function PeerAddDialog({ onClose, onAdded }: { onClose: () => void; onAdded: () 
   const dialog = useRef<HTMLDialogElement>(null)
   const [code, setCode] = useState('')
   const [adding, setAdding] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const [error, setError] = useState<PeerAddReason | null>(null)
   useEffect(() => {
     dialog.current?.showModal()
     return () => dialog.current?.close()
   }, [])
   const submit = async () => {
     setAdding(true)
-    setFailed(false)
+    setError(null)
     const added = await addPeer(code.trim())
     setAdding(false)
-    if (!added) {
-      setFailed(true)
+    if (!added.peers) {
+      setError(added.error ?? 'invalid-code')
       return
     }
     onAdded()
@@ -136,7 +136,7 @@ function PeerAddDialog({ onClose, onAdded }: { onClose: () => void; onAdded: () 
           autoFocus
           onChange={(event) => setCode(event.target.value)}
         />
-        {failed && <p className="backend-location-peer-error" role="status">{t('BackendLocation.peerInvalid')}</p>}
+        {error !== null && <p className="backend-location-peer-error" role="status">{peerAddErrorText(error)}</p>}
         <footer className="backend-location-peer-actions">
           <button type="button" className="button ghost" disabled={adding} onClick={onClose}>{t('BackendLocation.cancel')}</button>
           <button type="submit" className="button primary" disabled={adding || !code.trim()}>{t('BackendLocation.peerAdd')}</button>
